@@ -105,7 +105,6 @@ CircleFitResult LidarDetectionPipeline::fitCircleTaubin(
     return res;
   }
 
-  // Newton-Raphson root finding starting at x = 0 (guaranteed to converge to smallest non-negative root)
   double x = 0.0;
   double y = a0;
   for (int iter = 0; iter < 12; ++iter) {
@@ -125,7 +124,6 @@ CircleFitResult LidarDetectionPipeline::fitCircleTaubin(
 
   const double det = x * x - x * mz + cov_xy;
   if (!std::isfinite(det) || std::abs(det) < 1e-10) {
-    // Points are collinear or degenerate
     return res;
   }
 
@@ -206,7 +204,8 @@ void LidarDetectionPipeline::splitIepfRecursive(
   const std::vector<LaserPoint2D> & segment,
   size_t first,
   size_t last,
-  std::vector<std::vector<LaserPoint2D>> & out_subsegments) const
+  std::vector<std::vector<LaserPoint2D>> & out_subsegments,
+  std::vector<RejectedWallSegment> & out_rejected_walls) const
 {
   if (last <= first) {
     return;
@@ -237,23 +236,121 @@ void LidarDetectionPipeline::splitIepfRecursive(
     }
   }
 
-  // Split L-corners or wide multi-object blobs
-  if (max_dev > config_.iepf_split_threshold && chord_len > config_.max_leg_width &&
-      split_idx > first + 1 && split_idx + 1 < last)
+  const double eff_max_width =
+    config_.allow_sim_cylinder_clusters
+      ? std::max(config_.max_leg_width, config_.sim_cylinder_max_width)
+      : config_.max_leg_width;
+
+  // Split L-corners or wide multi-object blobs (even if the corner stub has 2-3 rays)
+  if (max_dev > config_.iepf_split_threshold && chord_len > eff_max_width &&
+      split_idx > first && split_idx < last)
   {
-    splitIepfRecursive(segment, first, split_idx, out_subsegments);
-    splitIepfRecursive(segment, split_idx, last, out_subsegments);
+    splitIepfRecursive(segment, first, split_idx, out_subsegments, out_rejected_walls);
+    splitIepfRecursive(segment, split_idx, last, out_subsegments, out_rejected_walls);
     return;
   }
 
-  // Reject long flat wall/furniture segments
+  // Reject long flat wall/bookshelf segments and record their endpoints to suppress L-corner stubs
   if (chord_len >= config_.wall_line_min_length && max_dev <= config_.wall_line_max_residual) {
+    out_rejected_walls.push_back({p_start, p_end});
     return;
   }
 
   out_subsegments.emplace_back(
     segment.begin() + static_cast<std::ptrdiff_t>(first),
     segment.begin() + static_cast<std::ptrdiff_t>(last + 1));
+}
+
+bool LidarDetectionPipeline::isAttachedToRejectedWall(
+  const std::vector<LaserPoint2D> & subseg,
+  const std::vector<RejectedWallSegment> & rejected_walls) const noexcept
+{
+  if (!config_.reject_wall_corner_stubs || subseg.empty() || rejected_walls.empty()) {
+    return false;
+  }
+
+  const auto & a = subseg.front();
+  const auto & b = subseg.back();
+
+  auto nearWallEndpoint = [this](const LaserPoint2D & pt, const LaserPoint2D & wp) -> bool {
+    const int idx_diff = std::abs(pt.scan_index - wp.scan_index);
+    if (idx_diff > config_.wall_corner_index_margin) {
+      return false;
+    }
+    return std::hypot(pt.x - wp.x, pt.y - wp.y) <= config_.wall_corner_dist_margin;
+  };
+
+  for (const auto & w : rejected_walls) {
+    if (nearWallEndpoint(a, w.start_pt) || nearWallEndpoint(a, w.end_pt) ||
+        nearWallEndpoint(b, w.start_pt) || nearWallEndpoint(b, w.end_pt))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool LidarDetectionPipeline::isClusterOnStaticMap(
+  const std::vector<LaserPoint2D> & subseg,
+  const std::vector<OccupancyMapView> & static_maps) const noexcept
+{
+  if (!config_.use_static_map_filter || static_maps.empty() || subseg.empty()) {
+    return false;
+  }
+
+  // Test cluster front, middle, back, and centroid against static map / keepout mask
+  Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
+  for (const auto & p : subseg) {
+    centroid.x() += p.x;
+    centroid.y() += p.y;
+  }
+  centroid /= static_cast<double>(subseg.size());
+
+  const Eigen::Vector2d probes[4] = {
+    centroid,
+    Eigen::Vector2d(subseg.front().x, subseg.front().y),
+    Eigen::Vector2d(subseg[subseg.size() / 2].x, subseg[subseg.size() / 2].y),
+    Eigen::Vector2d(subseg.back().x, subseg.back().y),
+  };
+
+  for (const auto & m : static_maps) {
+    for (const auto & pt : probes) {
+      if (isNearStaticObstacle(pt, m, config_.map_inflation_radius)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Eigen::Matrix2d LidarDetectionPipeline::computeEgoMotionAwareCovariance(
+  const Eigen::Vector2d & pos_target,
+  double base_std,
+  const EgoMotionState & ego_motion) const noexcept
+{
+  const double bvar = std::max(1e-4, base_std * base_std);
+  const double tau = std::max(0.0, config_.ego_motion_sync_tolerance_s);
+  const double v_lin = std::isfinite(ego_motion.linear_speed) ? std::abs(ego_motion.linear_speed) : 0.0;
+  const double w_ang = std::isfinite(ego_motion.angular_speed) ? std::abs(ego_motion.angular_speed) : 0.0;
+
+  const Eigen::Vector2d rel = pos_target - ego_motion.sensor_origin_target;
+  const double r = rel.norm();
+  if (!std::isfinite(r) || r < 1e-3 || (v_lin < 1e-3 && w_ang < 1e-3)) {
+    return Eigen::Matrix2d::Identity() * bvar;
+  }
+
+  const double phi = std::atan2(rel.y(), rel.x());
+  const double c = std::cos(phi);
+  const double s = std::sin(phi);
+  Eigen::Matrix2d R_rot;
+  R_rot << c, -s,
+           s,  c;
+
+  const double var_rad = bvar + std::pow(v_lin * tau, 2.0);
+  const double var_tan = bvar + std::pow(r * w_ang * tau, 2.0) + std::pow(0.5 * v_lin * tau, 2.0);
+
+  Eigen::DiagonalMatrix<double, 2> D(var_rad, var_tan);
+  return ensureBoundedSPD2x2(R_rot * D * R_rot.transpose(), 1e-4, 4.0);
 }
 
 LegClusterCandidate LidarDetectionPipeline::evaluateCluster(
@@ -275,7 +372,6 @@ LegClusterCandidate LidarDetectionPipeline::evaluateCluster(
   cand.center = sum / static_cast<double>(pts.size());
   cand.width = std::hypot(pts.back().x - pts.front().x, pts.back().y - pts.front().y);
 
-  // Compute max perpendicular deviation from endpoint chord
   if (cand.width > 1e-6 && pts.size() >= 3) {
     const double vx = pts.back().x - pts.front().x;
     const double vy = pts.back().y - pts.front().y;
@@ -289,34 +385,48 @@ LegClusterCandidate LidarDetectionPipeline::evaluateCluster(
 
   // Boundary jump / shadow check: a free-standing leg has background rays farther behind it (or inf)
   int jumps_behind = 0;
-  const int idx_left = pts.front().scan_index - 1;
-  const int idx_right = pts.back().scan_index + 1;
-  if (idx_left >= 0 && static_cast<size_t>(idx_left) < raw_ranges.size()) {
-    const float r_neighbor = raw_ranges[static_cast<size_t>(idx_left)];
-    if (!std::isfinite(r_neighbor) || r_neighbor > pts.front().range + 0.12) {
+  if (!raw_ranges.empty()) {
+    const int min_idx = std::min(pts.front().scan_index, pts.back().scan_index);
+    const int max_idx = std::max(pts.front().scan_index, pts.back().scan_index);
+    const double edge_r_low =
+      (pts.front().scan_index <= pts.back().scan_index) ? pts.front().range : pts.back().range;
+    const double edge_r_high =
+      (pts.front().scan_index <= pts.back().scan_index) ? pts.back().range : pts.front().range;
+
+    const int idx_left = min_idx - 1;
+    const int idx_right = max_idx + 1;
+    if (idx_left >= 0 && static_cast<size_t>(idx_left) < raw_ranges.size()) {
+      const float r_neighbor = raw_ranges[static_cast<size_t>(idx_left)];
+      if (!std::isfinite(r_neighbor) || r_neighbor > edge_r_low + 0.14) {
+        ++jumps_behind;
+      }
+    } else {
+      ++jumps_behind;
+    }
+    if (idx_right >= 0 && static_cast<size_t>(idx_right) < raw_ranges.size()) {
+      const float r_neighbor = raw_ranges[static_cast<size_t>(idx_right)];
+      if (!std::isfinite(r_neighbor) || r_neighbor > edge_r_high + 0.14) {
+        ++jumps_behind;
+      }
+    } else {
       ++jumps_behind;
     }
   } else {
-    ++jumps_behind;
-  }
-  if (idx_right >= 0 && static_cast<size_t>(idx_right) < raw_ranges.size()) {
-    const float r_neighbor = raw_ranges[static_cast<size_t>(idx_right)];
-    if (!std::isfinite(r_neighbor) || r_neighbor > pts.back().range + 0.12) {
-      ++jumps_behind;
-    }
-  } else {
-    ++jumps_behind;
+    jumps_behind = 2;
   }
   cand.boundary_jump_score = 0.5 * static_cast<double>(jumps_behind);
 
-  // Taubin circle fit
+  const double eff_max_r =
+    config_.allow_sim_cylinder_clusters
+      ? std::max(config_.max_circle_radius, config_.sim_cylinder_max_radius)
+      : config_.max_circle_radius;
+
   const CircleFitResult circle = fitCircleTaubin(pts);
   if (circle.valid) {
     cand.fitted_radius = circle.radius;
     cand.circle_rmse = circle.rmse;
-    // Shift center slightly away from sensor along the shin radius if circle fit is well-conditioned
-    if (circle.radius >= config_.min_circle_radius && circle.radius <= config_.max_circle_radius &&
-        std::hypot(circle.center_x - cand.center.x(), circle.center_y - cand.center.y()) < 0.15)
+    if (circle.radius >= config_.min_circle_radius && circle.radius <= eff_max_r &&
+        std::hypot(circle.center_x - cand.center.x(), circle.center_y - cand.center.y()) < eff_max_r)
     {
       cand.center = Eigen::Vector2d(circle.center_x, circle.center_y);
     }
@@ -332,35 +442,50 @@ double LidarDetectionPipeline::scoreGeometricTaubin(const LegClusterCandidate & 
   {
     return 0.0;
   }
-  if (cand.width < config_.min_leg_width || cand.width > config_.max_leg_width) {
+
+  const double eff_max_w =
+    config_.allow_sim_cylinder_clusters
+      ? std::max(config_.max_leg_width, config_.sim_cylinder_max_width)
+      : config_.max_leg_width;
+  const double eff_max_r =
+    config_.allow_sim_cylinder_clusters
+      ? std::max(config_.max_circle_radius, config_.sim_cylinder_max_radius)
+      : config_.max_circle_radius;
+
+  if (cand.width < config_.min_leg_width || cand.width > eff_max_w) {
     return 0.0;
   }
 
-  // Optimal shin width around ~0.10m
-  const double width_mid = 0.11;
-  const double width_span = std::max(0.05, config_.max_leg_width - width_mid);
-  const double width_score = std::clamp(
-    1.0 - std::abs(cand.width - width_mid) / (width_span * 1.25), 0.15, 1.0);
+  // Free-standing objects must detach from background on at least one side
+  if (cand.boundary_jump_score < 0.49) {
+    return 0.0;
+  }
 
-  double circle_score = 0.45;
+  const double width_mid = (config_.allow_sim_cylinder_clusters && cand.width > config_.max_leg_width)
+                             ? 0.36
+                             : 0.11;
+  const double width_span = std::max(0.06, eff_max_w - width_mid);
+  const double width_score = std::clamp(
+    1.0 - std::abs(cand.width - width_mid) / (width_span * 1.30), 0.15, 1.0);
+
+  double circle_score = 0.35;
   if (cand.fitted_radius > 0.0) {
     if (cand.fitted_radius >= config_.min_circle_radius &&
-        cand.fitted_radius <= config_.max_circle_radius &&
+        cand.fitted_radius <= eff_max_r &&
         cand.circle_rmse <= config_.max_circle_rmse)
     {
       const double rmse_ratio = cand.circle_rmse / std::max(1e-4, config_.max_circle_rmse);
       circle_score = std::clamp(1.0 - 0.5 * rmse_ratio, 0.5, 1.0);
-    } else if (cand.fitted_radius > config_.max_circle_radius * 2.5 && cand.width > 0.18) {
-      // Very flat arc wider than 18cm -> likely flat box/wall side
+    } else if (cand.fitted_radius > eff_max_r * 2.2 && cand.width > 0.16) {
       return 0.10;
     }
   }
 
-  const double shadow_score = 0.35 + 0.65 * cand.boundary_jump_score;
+  const double shadow_score = 0.25 + 0.75 * cand.boundary_jump_score;
   const double pts_bonus = std::min(1.0, static_cast<double>(cand.num_points) / 6.0);
 
-  const double score = 0.35 * width_score + 0.35 * circle_score +
-                       0.20 * shadow_score + 0.10 * pts_bonus;
+  const double score = 0.30 * width_score + 0.35 * circle_score +
+                       0.25 * shadow_score + 0.10 * pts_bonus;
   return std::clamp(score, 0.0, 1.0);
 }
 
@@ -419,7 +544,8 @@ double LidarDetectionPipeline::scoreCnn1d(
 }
 
 std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
-  const std::vector<LegClusterCandidate> & legs) const
+  const std::vector<LegClusterCandidate> & legs,
+  const EgoMotionState & ego_motion) const
 {
   std::vector<LidarPersonDetection> detections;
   if (legs.empty()) {
@@ -428,6 +554,11 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
 
   const size_t n = legs.size();
   std::vector<bool> paired(n, false);
+
+  // Do not pair wide simulation cylinders with each other as if they were two shins
+  auto canPairAsShin = [this](const LegClusterCandidate & c) -> bool {
+    return c.width <= config_.max_leg_width;
+  };
 
   if (config_.enable_leg_pairing && n >= 2) {
     struct PairCand
@@ -439,10 +570,15 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
     };
     std::vector<PairCand> pairs;
     for (size_t i = 0; i < n; ++i) {
+      if (!canPairAsShin(legs[i])) {
+        continue;
+      }
       for (size_t j = i + 1; j < n; ++j) {
+        if (!canPairAsShin(legs[j])) {
+          continue;
+        }
         const double d = (legs[i].center - legs[j].center).norm();
         if (d >= config_.min_leg_pair_dist && d <= config_.max_leg_pair_dist) {
-          // Prefer natural human stance (~0.24m) and high leg confidences
           const double stance_fit = 1.0 - std::abs(d - 0.25) / std::max(0.25, config_.max_leg_pair_dist);
           const double score = 0.5 * (legs[i].confidence + legs[j].confidence) + 0.2 * stance_fit;
           pairs.push_back({i, j, d, score});
@@ -454,7 +590,6 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
       return a.score > b.score;
     });
 
-    const double var_paired = std::max(1e-4, config_.paired_pos_std * config_.paired_pos_std);
     for (const auto & pr : pairs) {
       if (paired[pr.i] || paired[pr.j]) {
         continue;
@@ -464,7 +599,8 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
 
       LidarPersonDetection det;
       det.position = 0.5 * (legs[pr.i].center + legs[pr.j].center);
-      det.covariance = Eigen::Matrix2d::Identity() * var_paired;
+      det.covariance = computeEgoMotionAwareCovariance(
+        det.position, config_.paired_pos_std, ego_motion);
       det.confidence = std::clamp(
         0.5 * (legs[pr.i].confidence + legs[pr.j].confidence) * 1.20, 0.0, 0.99);
       det.is_paired_legs = true;
@@ -473,21 +609,132 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
   }
 
   if (!config_.enable_leg_pairing || config_.emit_unpaired_legs) {
-    const double var_unpaired = std::max(1e-4, config_.unpaired_pos_std * config_.unpaired_pos_std);
     for (size_t i = 0; i < n; ++i) {
       if (paired[i]) {
         continue;
       }
+      const bool is_sim_cyl =
+        config_.allow_sim_cylinder_clusters && (legs[i].width > config_.max_leg_width);
       LidarPersonDetection det;
       det.position = legs[i].center;
-      det.covariance = Eigen::Matrix2d::Identity() * var_unpaired;
-      det.confidence = std::clamp(legs[i].confidence * config_.unpaired_confidence_scale, 0.0, 0.90);
-      det.is_paired_legs = false;
+      det.covariance = computeEgoMotionAwareCovariance(
+        det.position, is_sim_cyl ? config_.paired_pos_std : config_.unpaired_pos_std, ego_motion);
+      det.confidence = std::clamp(
+        legs[i].confidence * (is_sim_cyl ? 1.0 : config_.unpaired_confidence_scale), 0.0, 0.92);
+      det.is_paired_legs = is_sim_cyl;
       detections.push_back(det);
     }
   }
 
   return detections;
+}
+
+std::vector<LidarPersonDetection> LidarDetectionPipeline::processDeskewedPoints(
+  const std::vector<LaserPoint2D> & valid_pts,
+  const std::vector<float> & raw_ranges,
+  double angle_min,
+  double angle_increment,
+  const std::vector<OccupancyMapView> & static_maps,
+  const EgoMotionState & ego_motion,
+  std::vector<LegClusterCandidate> * debug_clusters)
+{
+  if (debug_clusters) {
+    debug_clusters->clear();
+  }
+  if (valid_pts.size() < static_cast<size_t>(config_.min_cluster_points)) {
+    return {};
+  }
+
+  // Stage 1: Segmentation on FULL valid scan BEFORE static map filtering so walls/shelves stay intact!
+  std::vector<std::vector<LaserPoint2D>> raw_segments;
+  std::vector<LaserPoint2D> current;
+  current.push_back(valid_pts.front());
+
+  for (size_t i = 1; i < valid_pts.size(); ++i) {
+    const auto & prev = valid_pts[i - 1];
+    const auto & curr = valid_pts[i];
+    const double dist = std::hypot(curr.x - prev.x, curr.y - prev.y);
+    const int idx_gap = std::abs(curr.scan_index - prev.scan_index);
+
+    double threshold = config_.euclidean_cluster_dist;
+    if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
+      threshold = config_.jump_dist_c0 + config_.jump_dist_c1 * std::min(prev.range, curr.range);
+    }
+
+    if (dist <= threshold && idx_gap <= 2) {
+      current.push_back(curr);
+    } else {
+      if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
+        raw_segments.push_back(std::move(current));
+      }
+      current.clear();
+      current.push_back(curr);
+    }
+  }
+  if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
+    raw_segments.push_back(std::move(current));
+  }
+
+  // Stage 2: IEPF Wall Splitting & Rejection + L-Corner Stub Suppression
+  std::vector<std::vector<LaserPoint2D>> refined_segments;
+  std::vector<RejectedWallSegment> rejected_walls;
+
+  if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
+    for (const auto & seg : raw_segments) {
+      splitIepfRecursive(seg, 0, seg.size() - 1, refined_segments, rejected_walls);
+    }
+  } else {
+    refined_segments = std::move(raw_segments);
+  }
+
+  // Stage 3: Post-Segmentation Static Map Filter + Classification
+  std::vector<LegClusterCandidate> leg_candidates;
+  leg_candidates.reserve(refined_segments.size());
+
+  for (const auto & seg : refined_segments) {
+    if (static_cast<int>(seg.size()) < config_.min_cluster_points ||
+        static_cast<int>(seg.size()) > config_.max_cluster_points)
+    {
+      continue;
+    }
+
+    if (isAttachedToRejectedWall(seg, rejected_walls)) {
+      continue;
+    }
+
+    if (isClusterOnStaticMap(seg, static_maps)) {
+      continue;
+    }
+
+    LegClusterCandidate cand = evaluateCluster(seg, raw_ranges);
+    switch (config_.classifier_method) {
+      case ClassifierMethod::kGeometricTaubin:
+        cand.confidence = scoreGeometricTaubin(cand);
+        break;
+      case ClassifierMethod::kCnn1dOnnx:
+        cand.confidence = scoreCnn1d(cand, raw_ranges, angle_min, angle_increment);
+        break;
+      case ClassifierMethod::kNaiveCluster: {
+        const double max_w = config_.allow_sim_cylinder_clusters
+                               ? config_.sim_cylinder_max_width
+                               : config_.max_leg_width;
+        cand.confidence =
+          (cand.width >= config_.min_leg_width && cand.width <= max_w) ? 0.65 : 0.0;
+        break;
+      }
+    }
+
+    cand.is_leg = (cand.confidence >= config_.min_leg_confidence);
+    if (debug_clusters) {
+      debug_clusters->push_back(cand);
+    }
+    if (cand.is_leg) {
+      leg_candidates.push_back(std::move(cand));
+    }
+  }
+
+  // Stage 4: Leg Pairing & Ego-Motion Aware Covariance
+  return pairLegCandidates(leg_candidates, ego_motion);
 }
 
 std::vector<LidarPersonDetection> LidarDetectionPipeline::processScan(
@@ -498,7 +745,8 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::processScan(
   double scan_range_max,
   const Eigen::Isometry2d & sensor_to_target,
   const std::vector<OccupancyMapView> & static_maps,
-  std::vector<LegClusterCandidate> * debug_clusters)
+  std::vector<LegClusterCandidate> * debug_clusters,
+  const EgoMotionState * optional_ego_motion)
 {
   if (debug_clusters) {
     debug_clusters->clear();
@@ -526,103 +774,18 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::processScan(
     if (!p_target.allFinite()) {
       continue;
     }
-
-    if (config_.use_static_map_filter && !static_maps.empty()) {
-      bool on_static = false;
-      for (const auto & m : static_maps) {
-        if (isNearStaticObstacle(p_target, m, config_.map_inflation_radius)) {
-          on_static = true;
-          break;
-        }
-      }
-      if (on_static) {
-        continue;
-      }
-    }
-
     valid_pts.push_back({p_target.x(), p_target.y(), r, angle, static_cast<int>(i)});
   }
 
-  if (valid_pts.size() < static_cast<size_t>(config_.min_cluster_points)) {
-    return {};
-  }
-
-  // Stage 2: Segmentation
-  std::vector<std::vector<LaserPoint2D>> raw_segments;
-  std::vector<LaserPoint2D> current;
-  current.push_back(valid_pts.front());
-
-  for (size_t i = 1; i < valid_pts.size(); ++i) {
-    const auto & prev = valid_pts[i - 1];
-    const auto & curr = valid_pts[i];
-    const double dist = std::hypot(curr.x - prev.x, curr.y - prev.y);
-    const int idx_gap = std::abs(curr.scan_index - prev.scan_index);
-
-    double threshold = config_.euclidean_cluster_dist;
-    if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
-      threshold = config_.jump_dist_c0 + config_.jump_dist_c1 * std::min(prev.range, curr.range);
-    }
-
-    if (dist <= threshold && idx_gap <= 8) {
-      current.push_back(curr);
-    } else {
-      if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
-        raw_segments.push_back(std::move(current));
-      }
-      current.clear();
-      current.push_back(curr);
-    }
-  }
-  if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
-    raw_segments.push_back(std::move(current));
-  }
-
-  std::vector<std::vector<LaserPoint2D>> refined_segments;
-  if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
-    for (const auto & seg : raw_segments) {
-      splitIepfRecursive(seg, 0, seg.size() - 1, refined_segments);
-    }
+  EgoMotionState ego;
+  if (optional_ego_motion) {
+    ego = *optional_ego_motion;
   } else {
-    refined_segments = std::move(raw_segments);
+    ego.sensor_origin_target = sensor_to_target.translation();
   }
 
-  // Stage 3: Classification
-  std::vector<LegClusterCandidate> leg_candidates;
-  leg_candidates.reserve(refined_segments.size());
-
-  for (const auto & seg : refined_segments) {
-    if (static_cast<int>(seg.size()) < config_.min_cluster_points ||
-        static_cast<int>(seg.size()) > config_.max_cluster_points)
-    {
-      continue;
-    }
-
-    LegClusterCandidate cand = evaluateCluster(seg, ranges);
-    switch (config_.classifier_method) {
-      case ClassifierMethod::kGeometricTaubin:
-        cand.confidence = scoreGeometricTaubin(cand);
-        break;
-      case ClassifierMethod::kCnn1dOnnx:
-        cand.confidence = scoreCnn1d(cand, ranges, angle_min, angle_increment);
-        break;
-      case ClassifierMethod::kNaiveCluster:
-        cand.confidence =
-          (cand.width >= config_.min_leg_width && cand.width <= config_.max_leg_width) ? 0.65 : 0.0;
-        break;
-    }
-
-    cand.is_leg = (cand.confidence >= config_.min_leg_confidence);
-    if (debug_clusters) {
-      debug_clusters->push_back(cand);
-    }
-    if (cand.is_leg) {
-      leg_candidates.push_back(std::move(cand));
-    }
-  }
-
-  // Stage 4: Leg Pairing
-  return pairLegCandidates(leg_candidates);
+  return processDeskewedPoints(
+    valid_pts, ranges, angle_min, angle_increment, static_maps, ego, debug_clusters);
 }
 
 }  // namespace social_perception
-

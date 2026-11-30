@@ -18,6 +18,7 @@ def generate_launch_description():
     classifier_method = LaunchConfiguration('classifier_method')
     association_method = LaunchConfiguration('association_method')
     publish_hri_persons = LaunchConfiguration('publish_hri_persons')
+    allow_sim_cylinder_clusters = LaunchConfiguration('allow_sim_cylinder_clusters')
     yolo_onnx_path = LaunchConfiguration('yolo_onnx_path')
 
     return LaunchDescription([
@@ -43,6 +44,9 @@ def generate_launch_description():
             'publish_hri_persons', default_value='true',
             description='Publish REP-155 /humans/persons/tracked (set false if hri_person_manager runs)'),
         DeclareLaunchArgument(
+            'allow_sim_cylinder_clusters', default_value='false',
+            description='Allow ~0.44m cylindrical clusters when testing Gazebo pedestrian_sim'),
+        DeclareLaunchArgument(
             'yolo_onnx_path', default_value='',
             description='Optional path to yolov8n.onnx (opset 12) for body_detector_2d_node'),
 
@@ -59,6 +63,7 @@ def generate_launch_description():
                     'use_sim_time': use_sim_time,
                     'segmentation_method': segmentation_method,
                     'classifier_method': classifier_method,
+                    'allow_sim_cylinder_clusters': allow_sim_cylinder_clusters,
                 },
             ],
         ),
@@ -97,4 +102,3 @@ def generate_launch_description():
             ],
         ),
     ])
-

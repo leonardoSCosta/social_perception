@@ -24,6 +24,7 @@ void MultiModalMhtTracker::reset()
   worlds_.push_back(HypothesisWorld{0.0, {}});
   last_predict_time_sec_.reset();
   next_track_id_ = 1;
+  robot_angular_speed_ = 0.0;
   hri_person_to_track_id_.clear();
 }
 
@@ -39,7 +40,6 @@ void MultiModalMhtTracker::predict(double timestamp_sec)
 
   double dt = timestamp_sec - *last_predict_time_sec_;
   if (dt < -0.5) {
-    // Clock jumped backwards (e.g. bag loop or sim reset) -> reset filter clock cleanly
     last_predict_time_sec_ = timestamp_sec;
     for (auto & w : worlds_) {
       for (auto & t : w.tracks) {
@@ -108,7 +108,6 @@ MultiModalMhtTracker::TrackHypothesisState MultiModalMhtTracker::createNewTrack(
     const double r = std::clamp(meas.range_m, 0.15, 10.0);
     init_pos = meas.sensor_origin + Eigen::Vector2d(
       r * std::cos(meas.bearing_rad), r * std::sin(meas.bearing_rad));
-    // Construct Cartesian covariance aligned with polar uncertainty
     const double c = std::cos(meas.bearing_rad);
     const double s = std::sin(meas.bearing_rad);
     Eigen::Matrix2d R_rot;
@@ -119,6 +118,8 @@ MultiModalMhtTracker::TrackHypothesisState MultiModalMhtTracker::createNewTrack(
     D(1, 1) = std::pow(r * meas.bearing_std, 2.0);
     init_pos_cov = ensureBoundedSPD2x2(R_rot * D * R_rot.transpose(), 1e-3, 4.0);
   }
+
+  trk.birth_position = init_pos;
 
   PedestrianState<double> x0;
   x0.px() = init_pos.x();
@@ -157,7 +158,12 @@ MultiModalMhtTracker::TrackHypothesisState MultiModalMhtTracker::createNewTrack(
     trk.has_heading = true;
   }
 
-  trk.status = (config_.hits_to_confirm <= 1) ? TrackStatus::kConfirmed : TrackStatus::kTentative;
+  // Only confirm on hit 1 if vision-backed AND hits_to_confirm <= 1; LiDAR-only must prove motion
+  if (trk.seen_vision && config_.hits_to_confirm <= 1) {
+    trk.status = TrackStatus::kConfirmed;
+  } else {
+    trk.status = TrackStatus::kTentative;
+  }
   return trk;
 }
 
@@ -192,8 +198,10 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
     }
   }
 
+  const Eigen::Vector2d pos = trk.filter.position();
   const Eigen::Vector2d vel = trk.filter.velocity();
   const double speed = vel.norm();
+
   if (speed >= config_.stationary_speed_threshold) {
     const double motion_yaw = std::atan2(vel.y(), vel.x());
     trk.heading_yaw = trk.has_heading
@@ -201,16 +209,51 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
       : motion_yaw;
     trk.has_heading = true;
   } else if (meas.observed_yaw_rad.has_value() && std::isfinite(*meas.observed_yaw_rad)) {
-    // When stationary, face/gaze orientation refines heading (crucial for standing proxemics!)
     trk.heading_yaw = normalizeAngle(*meas.observed_yaw_rad);
     trk.has_heading = true;
   }
 
-  const bool multimodal_ready =
-    trk.seen_lidar && trk.seen_vision &&
-    (trk.total_hits >= config_.confirm_Immediately_if_multimodal);
-  if (trk.total_hits >= config_.hits_to_confirm || multimodal_ready) {
+  // Track Lifecycle: Once Confirmed (or recovering from Occluded), keep Confirmed even if person stops!
+  if (trk.status == TrackStatus::kConfirmed || trk.status == TrackStatus::kOccluded) {
     trk.status = TrackStatus::kConfirmed;
+  } else if (trk.status == TrackStatus::kTentative) {
+    if (trk.seen_vision) {
+      // Vision-validated candidate (YOLO body or libhri face/person): allowed to confirm even stationary!
+      const bool multimodal_fast =
+        trk.seen_lidar && (trk.total_hits >= config_.confirm_Immediately_if_multimodal);
+      if (multimodal_fast || trk.total_hits >= config_.hits_to_confirm) {
+        trk.status = TrackStatus::kConfirmed;
+      }
+    } else {
+      // LiDAR-only candidate: require true coherent net displacement + velocity to block static table legs/corners!
+      const Eigen::Vector2d disp_vec = pos - trk.birth_position;
+      const double net_disp = disp_vec.norm();
+      const double req_disp =
+        config_.min_lidar_displacement_to_confirm +
+        config_.turn_displacement_penalty_gain * robot_angular_speed_;
+
+      bool coherent_direction = false;
+      if (net_disp > 1e-3 && speed >= config_.min_lidar_speed_to_confirm) {
+        const double disp_yaw = std::atan2(disp_vec.y(), disp_vec.x());
+        const double vel_yaw = std::atan2(vel.y(), vel.x());
+        coherent_direction =
+          (std::abs(shortestAngularDistance(disp_yaw, vel_yaw)) <=
+           config_.max_confirm_heading_mismatch_rad);
+      }
+
+      if (trk.total_hits >= config_.lidar_only_hits_to_confirm &&
+          net_disp >= req_disp &&
+          coherent_direction)
+      {
+        trk.status = TrackStatus::kConfirmed;
+      } else {
+        // Recycle immobile LiDAR-only tentative candidates so static furniture never accumulates
+        const double age = std::max(0.0, timestamp_sec - trk.creation_time_sec);
+        if (age > config_.max_tentative_stationary_age_sec && net_disp < req_disp * 0.6) {
+          trk.status = TrackStatus::kDeleted;
+        }
+      }
+    }
   }
 
   const double boost = (trk.seen_lidar && trk.seen_vision) ? 0.16 : 0.10;
@@ -227,30 +270,80 @@ void MultiModalMhtTracker::applyMissedDetection(
 
   const double dt_miss = std::max(0.0, timestamp_sec - trk.last_update_time_sec);
   if (trk.status == TrackStatus::kTentative) {
-    if (trk.consecutive_misses >= 2 || dt_miss > 0.45) {
+    if (trk.consecutive_misses >= 2 || dt_miss > 0.35) {
       trk.status = TrackStatus::kDeleted;
     }
     return;
   }
 
-  if (vis == VisibilityState::kOccluded || vis == VisibilityState::kOutOfFov) {
+  if (vis == VisibilityState::kOccluded) {
+    // Only mature confirmed tracks are granted long occlusion coasting
+    if (trk.total_hits < config_.min_confirmed_hits_for_occlusion) {
+      if (dt_miss > config_.max_visible_miss_time_sec) {
+        trk.status = TrackStatus::kDeleted;
+      }
+      return;
+    }
     trk.status = TrackStatus::kOccluded;
-    trk.reliability = std::max(0.25, trk.reliability * 0.97);
+    trk.reliability = std::max(0.25, trk.reliability * 0.96);
     if (dt_miss > config_.max_occluded_Hold_time_sec) {
       trk.status = TrackStatus::kDeleted;
     }
-  } else {
+  } else if (vis == VisibilityState::kOutOfFov) {
+    // Left sensor max range or FOV: expire cleanly without becoming a long-lived [OCC] ghost
     trk.reliability = std::max(0.15, trk.reliability * 0.85);
+    if (dt_miss > config_.max_out_of_fov_time_sec) {
+      trk.status = TrackStatus::kDeleted;
+    }
+  } else {
+    // Expected visible in clear line-of-sight, yet missed
+    trk.reliability = std::max(0.15, trk.reliability * 0.82);
     if (dt_miss > config_.max_visible_miss_time_sec) {
       trk.status = TrackStatus::kDeleted;
     }
   }
 }
 
+bool MultiModalMhtTracker::isPositionInsideStaticWall(
+  const Eigen::Vector2d & pos,
+  const std::vector<OccupancyMapView> & static_maps) const noexcept
+{
+  if (static_maps.empty() || !pos.allFinite()) {
+    return false;
+  }
+  for (const auto & m : static_maps) {
+    if (LidarDetectionPipeline::isNearStaticObstacle(pos, m, config_.static_wall_clearance_m)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MultiModalMhtTracker::pruneStaticWallCollisions(
+  const std::vector<OccupancyMapView> & static_maps)
+{
+  if (static_maps.empty()) {
+    return;
+  }
+  for (auto & w : worlds_) {
+    w.tracks.erase(
+      std::remove_if(
+        w.tracks.begin(), w.tracks.end(),
+        [this, &static_maps](const TrackHypothesisState & trk) {
+          if (trk.status == TrackStatus::kOccluded || trk.status == TrackStatus::kTentative) {
+            return isPositionInsideStaticWall(trk.filter.position(), static_maps);
+          }
+          return false;
+        }),
+      w.tracks.end());
+  }
+}
+
 void MultiModalMhtTracker::processMeasurements(
   double timestamp_sec,
   const std::vector<MultiModalMeasurement> & measurements,
-  const LaserOcclusionModel * occlusion_model)
+  const LaserOcclusionModel * occlusion_model,
+  const std::vector<OccupancyMapView> & static_maps)
 {
   if (!std::isfinite(timestamp_sec)) {
     return;
@@ -277,7 +370,6 @@ void MultiModalMhtTracker::processMeasurements(
       continue;
     }
 
-    // Precompute visibility per track
     std::vector<VisibilityState> vis_states(static_cast<size_t>(T), VisibilityState::kVisible);
     for (int i = 0; i < T; ++i) {
       if (occlusion_model && occlusion_model->hasScan()) {
@@ -286,15 +378,11 @@ void MultiModalMhtTracker::processMeasurements(
       }
     }
 
-    // Build augmented assignment matrix: T rows x (M + T) columns
-    // Columns [0 .. M-1]: associate track i with measurement j
-    // Column M + i: track i misses detection in this scan
     Eigen::MatrixXd cost_mat = Eigen::MatrixXd::Constant(T, M + T, kForbiddenCost);
 
     for (int i = 0; i < T; ++i) {
       const auto & trk = world.tracks[static_cast<size_t>(i)];
 
-      // Miss cost for track i
       double miss_nll = 0.25;
       if (is_lidar_batch) {
         const double pd = (vis_states[static_cast<size_t>(i)] == VisibilityState::kVisible)
@@ -302,7 +390,6 @@ void MultiModalMhtTracker::processMeasurements(
                             : config_.prob_detection_occluded;
         miss_nll = -std::log(std::clamp(1.0 - pd, 0.02, 0.98));
       } else {
-        // Asynchronous vision frame: non-detection outside camera/face detector shouldn't harshly kill LiDAR tracks
         miss_nll = 0.35;
       }
       cost_mat(i, M + i) = miss_nll;
@@ -321,7 +408,6 @@ void MultiModalMhtTracker::processMeasurements(
             meas.position, meas.covariance, &S_innov);
         }
 
-        // Identity match bonus if HRI ID matches existing bound ID on this track
         bool hri_id_match = false;
         if (!meas.hri_id.empty()) {
           if ((meas.source == ModalitySource::kVisionBody && meas.hri_id == trk.hri_body_id) ||
@@ -336,11 +422,10 @@ void MultiModalMhtTracker::processMeasurements(
         if (d2 <= gate) {
           const double pd = std::clamp(config_.prob_detection_visible, 0.1, 0.99);
           const double beta = std::max(1e-4, config_.clutter_spatial_density);
-          // Negative log-likelihood ratio of association vs clutter
           double nll = 0.5 * d2 + 0.5 * safeLogDet2D(S_innov) +
                        std::log(2.0 * M_PI * beta / pd);
           if (hri_id_match) {
-            nll -= 2.0;  // Strong preference for consistent biometric/visual ID
+            nll -= 2.0;
           }
           cost_mat(i, j) = nll;
         }
@@ -381,11 +466,18 @@ void MultiModalMhtTracker::processMeasurements(
         } else if (is_lidar_batch) {
           applyMissedDetection(trk_copy, vis_states[static_cast<size_t>(i)], timestamp_sec);
         } else {
-          // For camera-only updates, only expire tracks that haven't been updated by ANY sensor
           const double dt_miss = std::max(0.0, timestamp_sec - trk_copy.last_update_time_sec);
           if (dt_miss > config_.max_occluded_Hold_time_sec) {
             trk_copy.status = TrackStatus::kDeleted;
           }
+        }
+
+        // Immediate culling if an occluded or tentative track coasts into a static map wall!
+        if ((trk_copy.status == TrackStatus::kOccluded ||
+             trk_copy.status == TrackStatus::kTentative) &&
+            isPositionInsideStaticWall(trk_copy.filter.position(), static_maps))
+        {
+          trk_copy.status = TrackStatus::kDeleted;
         }
 
         trk_copy.assoc_history.push_back(hist_token);
@@ -400,7 +492,6 @@ void MultiModalMhtTracker::processMeasurements(
         }
       }
 
-      // Unassociated high-confidence measurements spawn tentative tracks if well separated
       for (int j = 0; j < M; ++j) {
         if (meas_used[static_cast<size_t>(j)]) {
           continue;
@@ -409,7 +500,7 @@ void MultiModalMhtTracker::processMeasurements(
         if (meas.confidence < 0.35) {
           continue;
         }
-        // Only spawn from Cartesian LiDAR/HRI or reliable non-fallback ground projections
+
         Eigen::Vector2d cand_pos = meas.position;
         if (meas.is_polar) {
           if (meas.range_std > 0.90) {
@@ -418,6 +509,10 @@ void MultiModalMhtTracker::processMeasurements(
           cand_pos = meas.sensor_origin + Eigen::Vector2d(
             meas.range_m * std::cos(meas.bearing_rad),
             meas.range_m * std::sin(meas.bearing_rad));
+        }
+
+        if (isPositionInsideStaticWall(cand_pos, static_maps)) {
+          continue;
         }
 
         bool too_close = false;
@@ -456,7 +551,6 @@ void MultiModalMhtTracker::pruneAndNormalizeWorlds()
     return a.log_likelihood > b.log_likelihood;
   });
 
-  // Normalize log-likelihoods so best world has log_likelihood = 0.0 (prevents float underflow/overflow!)
   const double best_ll = worlds_.front().log_likelihood;
   for (auto & w : worlds_) {
     w.log_likelihood = std::isfinite(w.log_likelihood - best_ll) ? (w.log_likelihood - best_ll) : -100.0;
@@ -467,8 +561,6 @@ void MultiModalMhtTracker::pruneAndNormalizeWorlds()
     return;
   }
 
-  // N-scan root pruning: keep only worlds that agree with the MAP world's oldest decision
-  // on tracks present in both worlds (classic Kurien N-scan commit)
   const auto & best_world = worlds_.front();
   std::unordered_map<uint64_t, int> committed_oldest_decision;
   for (const auto & trk : best_world.tracks) {
@@ -486,7 +578,6 @@ void MultiModalMhtTracker::pruneAndNormalizeWorlds()
       break;
     }
     const auto & cand = worlds_[idx];
-    // Log-likelihood ratio pruning
     if (cand.log_likelihood < -12.0) {
       continue;
     }
@@ -549,4 +640,3 @@ std::vector<TrackedPedestrian> MultiModalMhtTracker::getActiveTracks() const
 }
 
 }  // namespace social_perception
-

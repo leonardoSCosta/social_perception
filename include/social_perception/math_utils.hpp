@@ -65,7 +65,10 @@ inline Eigen::Matrix2d ensureBoundedSPD2x2(
   double vy = 2.0 * sym(0, 1);
   const double vnorm = std::hypot(vx, vy);
   if (vnorm < 1e-12) {
-    return Eigen::DiagonalMatrix<double, 2>(l1, l2);
+    Eigen::Matrix2d diag = Eigen::Matrix2d::Zero();
+    diag(0, 0) = std::clamp(sym(0, 0), min_eig, max_eig);
+    diag(1, 1) = std::clamp(sym(1, 1), min_eig, max_eig);
+    return diag;
   }
   vx /= vnorm;
   vy /= vnorm;

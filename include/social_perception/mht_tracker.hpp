@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "social_perception/kalman_models.hpp"
+#include "social_perception/lidar_pipeline.hpp"
 #include "social_perception/occlusion_model.hpp"
 
 namespace social_perception
@@ -89,10 +90,10 @@ struct MhtTrackerConfig
 
   // Motion & Filter Parameters
   double accel_noise_std = 0.75;
-  double occluded_velocity_damping = 0.90;
+  double occluded_velocity_damping = 0.88;
   double max_pedestrian_speed = 2.60;
   double stationary_speed_threshold = 0.12;
-  double init_vel_std = 0.85;
+  double init_vel_std = 0.65;
 
   // Gating & MHT Parameters
   double gating_chi2_2dof = 9.2103;   // 99% 2-DOF chi-square gate
@@ -103,17 +104,29 @@ struct MhtTrackerConfig
   double clutter_spatial_density = 0.03;
   double new_track_cost = 4.2;
 
-  // Track Lifecycle
-  int hits_to_confirm = 3;
-  int confirm_Immediately_if_multimodal = 2;
-  double max_visible_miss_time_sec = 0.90;
-  double max_occluded_Hold_time_sec = 3.50;
+  // Modality-Differentiated Track Confirmation (eliminates static furniture false positives!)
+  int hits_to_confirm = 3;                       // Visual / multi-modal confirmation hits (allows stationary!)
+  int confirm_Immediately_if_multimodal = 2;     // Fast confirmation when LiDAR + Vision agree
+  int lidar_only_hits_to_confirm = 5;            // Minimum hits for LiDAR-only track confirmation
+  double min_lidar_displacement_to_confirm = 0.30; // Net displacement (m) from birth required for LiDAR-only
+  double turn_displacement_penalty_gain = 0.25;  // Extra displacement (m per rad/s of robot turn)
+  double min_lidar_speed_to_confirm = 0.20;      // Minimum coherent filter speed (m/s) for LiDAR-only confirm
+  double max_confirm_heading_mismatch_rad = 1.15; // Max angle between velocity and net displacement (~65 deg)
+  double max_tentative_stationary_age_sec = 1.50; // Recycle unconfirmed stationary LiDAR candidates
+
+  // Occlusion & Expiration Rules
+  int min_confirmed_hits_for_occlusion = 8;      // Only mature tracks get multi-second [OCC] coasting
+  double max_visible_miss_time_sec = 0.80;
+  double max_out_of_fov_time_sec = 0.60;
+  double max_occluded_Hold_time_sec = 3.00;
+  double static_wall_clearance_m = 0.12;         // Kill occluded coasting tracks entering static map walls
   double min_birth_separation_m = 0.45;
 };
 
 /**
  * @brief Multi-Modal Pedestrian Tracker supporting both Track-Oriented MHT and GNN
- * with explicit LaserScan occlusion awareness and ROS4HRI identity persistence.
+ * with kinematic confirmation for LiDAR-only candidates, LaserScan occlusion awareness,
+ * static-wall coasting culling, and ROS4HRI identity persistence.
  */
 class MultiModalMhtTracker
 {
@@ -122,6 +135,11 @@ public:
 
   void setConfig(const MhtTrackerConfig & config) noexcept { config_ = config; }
   const MhtTrackerConfig & getConfig() const noexcept { return config_; }
+
+  void setRobotAngularSpeed(double angular_speed_rad_s) noexcept
+  {
+    robot_angular_speed_ = std::isfinite(angular_speed_rad_s) ? std::abs(angular_speed_rad_s) : 0.0;
+  }
 
   void reset();
 
@@ -132,12 +150,18 @@ public:
 
   /**
    * @brief Process a batch of synchronous/near-synchronous measurements from a modality
-   * using MHT (or GNN) data association and occlusion checking.
+   * using MHT (or GNN) data association, occlusion checking, and optional static map culling.
    */
   void processMeasurements(
     double timestamp_sec,
     const std::vector<MultiModalMeasurement> & measurements,
-    const LaserOcclusionModel * occlusion_model = nullptr);
+    const LaserOcclusionModel * occlusion_model = nullptr,
+    const std::vector<OccupancyMapView> & static_maps = {});
+
+  /**
+   * @brief Prune coasting/occluded tracks that drift into static map walls.
+   */
+  void pruneStaticWallCollisions(const std::vector<OccupancyMapView> & static_maps);
 
   /**
    * @brief Retrieve confirmed and actively coasting (occluded) pedestrian tracks from the
@@ -157,6 +181,7 @@ private:
     std::string hri_face_id;
 
     PedestrianSrEkf filter;
+    Eigen::Vector2d birth_position = Eigen::Vector2d::Zero();
     TrackStatus status = TrackStatus::kTentative;
     VisibilityState visibility = VisibilityState::kVisible;
 
@@ -195,9 +220,14 @@ private:
     VisibilityState vis,
     double timestamp_sec) const;
 
+  bool isPositionInsideStaticWall(
+    const Eigen::Vector2d & pos,
+    const std::vector<OccupancyMapView> & static_maps) const noexcept;
+
   void pruneAndNormalizeWorlds();
 
   MhtTrackerConfig config_;
+  double robot_angular_speed_ = 0.0;
   std::vector<HypothesisWorld> worlds_;
   std::optional<double> last_predict_time_sec_;
   uint64_t next_track_id_ = 1;
@@ -207,4 +237,3 @@ private:
 }  // namespace social_perception
 
 #endif  // SOCIAL_PERCEPTION__MHT_TRACKER_HPP_
-

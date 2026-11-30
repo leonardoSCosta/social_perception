@@ -22,6 +22,8 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_eigen REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(laser_geometry REQUIRED)
+find_package(message_filters REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(hri REQUIRED)
 find_package(hri_msgs REQUIRED)
@@ -41,6 +43,8 @@ set(SOCIAL_PERCEPTION_ROS_DEPS
   tf2_ros
   tf2_eigen
   tf2_geometry_msgs
+  laser_geometry
+  message_filters
   cv_bridge
   hri
   hri_msgs

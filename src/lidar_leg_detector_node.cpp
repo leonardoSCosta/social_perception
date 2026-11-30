@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -8,16 +10,23 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "diagnostic_msgs/msg/key_value.hpp"
+#include "laser_geometry/laser_geometry.hpp"
+#include "message_filters/subscriber.h"
 #include "nav_msgs/msg/occupancy_grid.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "people_msgs/msg/position_measurement.hpp"
 #include "people_msgs/msg/position_measurement_array.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "social_perception/lidar_pipeline.hpp"
 #include "social_perception/math_utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2/utils.h"
 #include "tf2_ros/buffer.h"
+#include "tf2_ros/create_timer_ros.h"
+#include "tf2_ros/message_filter.h"
 #include "tf2_ros/transform_listener.h"
 #include "visualization_msgs/msg/marker_array.hpp"
 
@@ -31,6 +40,7 @@ public:
   : Node("lidar_leg_detector_node")
   {
     scan_topic_ = this->declare_parameter<std::string>("scan_topic", "/base_scan_front_filtered");
+    odom_topic_ = this->declare_parameter<std::string>("odom_topic", "/odometry/filtered");
     target_frame_ = this->declare_parameter<std::string>("target_frame", "odom");
     map_topic_ = this->declare_parameter<std::string>("map_topic", "/map");
     keepout_topic_ = this->declare_parameter<std::string>("keepout_topic", "/keepout_filter_mask");
@@ -42,7 +52,7 @@ public:
     cfg.min_range = this->declare_parameter<double>("min_range", 0.10);
     cfg.max_range = this->declare_parameter<double>("max_range", 7.50);
     cfg.use_static_map_filter = this->declare_parameter<bool>("use_static_map_filter", true);
-    cfg.map_inflation_radius = this->declare_parameter<double>("map_inflation_radius", 0.22);
+    cfg.map_inflation_radius = this->declare_parameter<double>("map_inflation_radius", 0.30);
 
     const std::string seg_str =
       this->declare_parameter<std::string>("segmentation_method", "jump_iepf");
@@ -53,7 +63,11 @@ public:
     cfg.euclidean_cluster_dist = this->declare_parameter<double>("euclidean_cluster_dist", 0.16);
     cfg.iepf_split_threshold = this->declare_parameter<double>("iepf_split_threshold", 0.06);
     cfg.wall_line_min_length = this->declare_parameter<double>("wall_line_min_length", 0.30);
-    cfg.wall_line_max_residual = this->declare_parameter<double>("wall_line_max_residual", 0.025);
+    cfg.wall_line_max_residual = this->declare_parameter<double>("wall_line_max_residual", 0.028);
+    cfg.reject_wall_corner_stubs =
+      this->declare_parameter<bool>("reject_wall_corner_stubs", true);
+    cfg.wall_corner_index_margin = this->declare_parameter<int>("wall_corner_index_margin", 4);
+    cfg.wall_corner_dist_margin = this->declare_parameter<double>("wall_corner_dist_margin", 0.15);
     cfg.min_cluster_points = this->declare_parameter<int>("min_cluster_points", 3);
     cfg.max_cluster_points = this->declare_parameter<int>("max_cluster_points", 80);
 
@@ -72,7 +86,11 @@ public:
     cfg.min_circle_radius = this->declare_parameter<double>("min_circle_radius", 0.025);
     cfg.max_circle_radius = this->declare_parameter<double>("max_circle_radius", 0.18);
     cfg.max_circle_rmse = this->declare_parameter<double>("max_circle_rmse", 0.035);
-    cfg.min_leg_confidence = this->declare_parameter<double>("min_leg_confidence", 0.38);
+    cfg.min_leg_confidence = this->declare_parameter<double>("min_leg_confidence", 0.45);
+    cfg.allow_sim_cylinder_clusters =
+      this->declare_parameter<bool>("allow_sim_cylinder_clusters", false);
+    cfg.sim_cylinder_max_width = this->declare_parameter<double>("sim_cylinder_max_width", 0.50);
+    cfg.sim_cylinder_max_radius = this->declare_parameter<double>("sim_cylinder_max_radius", 0.28);
     cfg.cnn_onnx_model_path = this->declare_parameter<std::string>("cnn_onnx_model_path", "");
     cfg.cnn_window_size = this->declare_parameter<int>("cnn_window_size", 48);
     cfg.cnn_fallback_to_geometric =
@@ -83,7 +101,9 @@ public:
     cfg.max_leg_pair_dist = this->declare_parameter<double>("max_leg_pair_dist", 0.50);
     cfg.emit_unpaired_legs = this->declare_parameter<bool>("emit_unpaired_legs", true);
     cfg.paired_pos_std = this->declare_parameter<double>("paired_pos_std", 0.06);
-    cfg.unpaired_pos_std = this->declare_parameter<double>("unpaired_pos_std", 0.14);
+    cfg.unpaired_pos_std = this->declare_parameter<double>("unpaired_pos_std", 0.12);
+    cfg.ego_motion_sync_tolerance_s =
+      this->declare_parameter<double>("ego_motion_sync_tolerance_s", 0.035);
 
     pipeline_.setConfig(cfg);
     if (cfg.classifier_method == ClassifierMethod::kCnn1dOnnx && !pipeline_.hasLoadedOnnxModel()) {
@@ -94,7 +114,25 @@ public:
     }
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
+    auto timer_interface = std::make_shared<tf2_ros::CreateTimerROS>(
+      this->get_node_base_interface(), this->get_node_timers_interface());
+    tf_buffer_->setCreateTimerInterface(timer_interface);
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+
+    odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      odom_topic_, rclcpp::SensorDataQoS(),
+      [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(odom_mutex_);
+        const double vx = msg->twist.twist.linear.x;
+        const double vy = msg->twist.twist.linear.y;
+        const double wz = msg->twist.twist.angular.z;
+        if (std::isfinite(vx) && std::isfinite(vy)) {
+          robot_linear_speed_ = std::hypot(vx, vy);
+        }
+        if (std::isfinite(wz)) {
+          robot_angular_speed_ = std::abs(wz);
+        }
+      });
 
     auto map_qos = rclcpp::QoS(1).transient_local().reliable();
     map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -115,29 +153,40 @@ public:
       "/social_perception/lidar_markers", 5);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
-    scan_sub_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
-      scan_topic_, rclcpp::SensorDataQoS(),
-      std::bind(&LidarLegDetectorNode::onScan, this, std::placeholders::_1));
+    // Synchronize incoming LaserScan with target_frame_ TF so laser_geometry deskews without lag
+    scan_filter_sub_ = std::make_unique<message_filters::Subscriber<sensor_msgs::msg::LaserScan>>(
+      this, scan_topic_, rmw_qos_profile_sensor_data);
+    tf_scan_filter_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>>(
+      *scan_filter_sub_, *tf_buffer_, target_frame_, 15,
+      this->get_node_logging_interface(), this->get_node_clock_interface(),
+      std::chrono::milliseconds(60));
+    tf_scan_filter_->registerCallback(
+      std::bind(&LidarLegDetectorNode::onSynchronizedScan, this, std::placeholders::_1));
 
     RCLCPP_INFO(
       this->get_logger(),
-      "LidarLegDetectorNode ready (scan='%s', seg='%s', cls='%s', leg_pairing=%d)",
-      scan_topic_.c_str(), seg_str.c_str(), cls_str.c_str(), cfg.enable_leg_pairing);
+      "LidarLegDetectorNode ready (scan='%s', laser_geometry deskewing ON, seg='%s', cls='%s')",
+      scan_topic_.c_str(), seg_str.c_str(), cls_str.c_str());
   }
 
 private:
-  bool lookupIsometry2D(
-    const std::string & target_frame,
-    const std::string & source_frame,
+  bool lookupMapFromTarget(
+    const std::string & map_frame,
+    const rclcpp::Time & stamp,
     Eigen::Isometry2d & out_iso)
   {
-    if (target_frame == source_frame) {
+    if (map_frame == target_frame_) {
       out_iso = Eigen::Isometry2d::Identity();
       return true;
     }
     try {
-      const auto tf_msg = tf_buffer_->lookupTransform(
-        target_frame, source_frame, tf2::TimePointZero, tf2::durationFromSec(0.05));
+      geometry_msgs::msg::TransformStamped tf_msg;
+      if (tf_buffer_->canTransform(map_frame, target_frame_, stamp, tf2::durationFromSec(0.02))) {
+        tf_msg = tf_buffer_->lookupTransform(map_frame, target_frame_, stamp);
+      } else {
+        // map -> odom is piecewise slowly updated by AMCL; fallback to latest map -> odom is safe
+        tf_msg = tf_buffer_->lookupTransform(map_frame, target_frame_, tf2::TimePointZero);
+      }
       const double yaw = tf2::getYaw(tf_msg.transform.rotation);
       out_iso = Eigen::Isometry2d::Identity();
       out_iso.translate(Eigen::Vector2d(
@@ -148,20 +197,73 @@ private:
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 3000,
         "TF lookup %s <- %s failed: %s",
-        target_frame.c_str(), source_frame.c_str(), ex.what());
+        map_frame.c_str(), target_frame_.c_str(), ex.what());
       return false;
     }
   }
 
-  void onScan(const sensor_msgs::msg::LaserScan::SharedPtr scan)
+  void onSynchronizedScan(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
   {
     const auto t0 = std::chrono::steady_clock::now();
+    const rclcpp::Time scan_stamp(scan->header.stamp);
+    const auto & cfg = pipeline_.getConfig();
 
-    Eigen::Isometry2d sensor_to_target = Eigen::Isometry2d::Identity();
-    if (!lookupIsometry2D(target_frame_, scan->header.frame_id, sensor_to_target)) {
+    // 1. Native ROS 2 Humble intra-scan deskewing & exact timestamp projection via laser_geometry
+    sensor_msgs::msg::PointCloud2 deskewed_cloud;
+    Eigen::Vector2d sensor_origin_target = Eigen::Vector2d::Zero();
+    try {
+      const auto tf_sensor = tf_buffer_->lookupTransform(
+        target_frame_, scan->header.frame_id, scan_stamp, tf2::durationFromSec(0.05));
+      sensor_origin_target = Eigen::Vector2d(
+        tf_sensor.transform.translation.x, tf_sensor.transform.translation.y);
+
+      const int channels =
+        laser_geometry::channel_option::Index | laser_geometry::channel_option::Distance;
+      projector_.transformLaserScanToPointCloud(
+        target_frame_, *scan, deskewed_cloud, *tf_buffer_, cfg.max_range, channels);
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 3000,
+        "laser_geometry deskewing failed (%s <- %s): %s",
+        target_frame_.c_str(), scan->header.frame_id.c_str(), ex.what());
       return;
     }
 
+    const double r_min = std::max(
+      cfg.min_range, std::isfinite(scan->range_min) ? static_cast<double>(scan->range_min) : 0.0);
+    const double r_max = std::min(
+      cfg.max_range,
+      std::isfinite(scan->range_max) ? static_cast<double>(scan->range_max) : cfg.max_range);
+
+    std::vector<LaserPoint2D> valid_pts;
+    valid_pts.reserve(deskewed_cloud.width * deskewed_cloud.height);
+
+    if (deskewed_cloud.width * deskewed_cloud.height > 0) {
+      sensor_msgs::PointCloud2ConstIterator<float> iter_x(deskewed_cloud, "x");
+      sensor_msgs::PointCloud2ConstIterator<float> iter_y(deskewed_cloud, "y");
+      sensor_msgs::PointCloud2ConstIterator<int32_t> iter_idx(deskewed_cloud, "index");
+
+      for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_idx) {
+        const int idx = *iter_idx;
+        if (idx < 0 || static_cast<size_t>(idx) >= scan->ranges.size()) {
+          continue;
+        }
+        const double raw_r = static_cast<double>(scan->ranges[static_cast<size_t>(idx)]);
+        if (!std::isfinite(raw_r) || raw_r < r_min || raw_r > r_max) {
+          continue;
+        }
+        const double px = static_cast<double>(*iter_x);
+        const double py = static_cast<double>(*iter_y);
+        if (!std::isfinite(px) || !std::isfinite(py)) {
+          continue;
+        }
+        const double angle =
+          scan->angle_min + static_cast<double>(idx) * scan->angle_increment;
+        valid_pts.push_back({px, py, raw_r, angle, idx});
+      }
+    }
+
+    // 2. Gather Static Map & Keepout Views
     std::vector<OccupancyMapView> maps;
     nav_msgs::msg::OccupancyGrid::SharedPtr map_copy;
     nav_msgs::msg::OccupancyGrid::SharedPtr keepout_copy;
@@ -171,39 +273,49 @@ private:
       keepout_copy = keepout_map_;
     }
 
-    auto appendMapView = [this, &maps](const nav_msgs::msg::OccupancyGrid::SharedPtr & grid, int thresh) {
-      if (!grid || grid->data.empty()) {
-        return;
-      }
-      Eigen::Isometry2d target_to_map = Eigen::Isometry2d::Identity();
-      const std::string mframe = grid->header.frame_id.empty() ? "map" : grid->header.frame_id;
-      if (!lookupIsometry2D(mframe, target_frame_, target_to_map)) {
-        return;
-      }
-      OccupancyMapView view;
-      view.width = static_cast<int>(grid->info.width);
-      view.height = static_cast<int>(grid->info.height);
-      view.resolution = grid->info.resolution;
-      view.origin_x = grid->info.origin.position.x;
-      view.origin_y = grid->info.origin.position.y;
-      view.target_to_map = target_to_map;
-      view.data = &grid->data;
-      view.occupancy_threshold = thresh;
-      maps.push_back(view);
-    };
+    auto appendMapView =
+      [this, &maps, &scan_stamp](const nav_msgs::msg::OccupancyGrid::SharedPtr & grid, int thresh) {
+        if (!grid || grid->data.empty()) {
+          return;
+        }
+        Eigen::Isometry2d target_to_map = Eigen::Isometry2d::Identity();
+        const std::string mframe = grid->header.frame_id.empty() ? "map" : grid->header.frame_id;
+        if (!lookupMapFromTarget(mframe, scan_stamp, target_to_map)) {
+          return;
+        }
+        OccupancyMapView view;
+        view.width = static_cast<int>(grid->info.width);
+        view.height = static_cast<int>(grid->info.height);
+        view.resolution = grid->info.resolution;
+        view.origin_x = grid->info.origin.position.x;
+        view.origin_y = grid->info.origin.position.y;
+        view.target_to_map = target_to_map;
+        view.data = &grid->data;
+        view.occupancy_threshold = thresh;
+        maps.push_back(view);
+      };
 
     appendMapView(map_copy, 50);
     appendMapView(keepout_copy, 1);
 
+    // 3. Gather current robot ego-motion state from /odometry/filtered
+    EgoMotionState ego;
+    ego.sensor_origin_target = sensor_origin_target;
+    {
+      std::lock_guard<std::mutex> lock(odom_mutex_);
+      ego.linear_speed = robot_linear_speed_;
+      ego.angular_speed = robot_angular_speed_;
+    }
+
+    // 4. Run Reordered Pipeline (IEPF + Corner Rejection -> Static Map Filter -> Classification -> Pairing)
     std::vector<LegClusterCandidate> debug_clusters;
-    const auto detections = pipeline_.processScan(
+    const auto detections = pipeline_.processDeskewedPoints(
+      valid_pts,
       scan->ranges,
       scan->angle_min,
       scan->angle_increment,
-      scan->range_min,
-      scan->range_max,
-      sensor_to_target,
       maps,
+      ego,
       publish_debug_markers_ ? &debug_clusters : nullptr);
 
     people_msgs::msg::PositionMeasurementArray out_msg;
@@ -285,7 +397,7 @@ private:
     st.level = (compute_ms < 25.0)
                  ? diagnostic_msgs::msg::DiagnosticStatus::OK
                  : diagnostic_msgs::msg::DiagnosticStatus::WARN;
-    st.message = "2D LiDAR leg detection pipeline";
+    st.message = "2D LiDAR deskewed leg detection pipeline";
     diagnostic_msgs::msg::KeyValue kv1, kv2;
     kv1.key = "process_time_ms";
     kv1.value = std::to_string(compute_ms);
@@ -297,6 +409,7 @@ private:
   }
 
   std::string scan_topic_;
+  std::string odom_topic_;
   std::string target_frame_;
   std::string map_topic_;
   std::string keepout_topic_;
@@ -304,14 +417,21 @@ private:
   bool publish_debug_markers_ = true;
 
   LidarDetectionPipeline pipeline_;
+  laser_geometry::LaserProjection projector_;
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+
+  std::mutex odom_mutex_;
+  double robot_linear_speed_ = 0.0;
+  double robot_angular_speed_ = 0.0;
 
   std::mutex map_mutex_;
   nav_msgs::msg::OccupancyGrid::SharedPtr static_map_;
   nav_msgs::msg::OccupancyGrid::SharedPtr keepout_map_;
 
-  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
+  std::unique_ptr<message_filters::Subscriber<sensor_msgs::msg::LaserScan>> scan_filter_sub_;
+  std::unique_ptr<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>> tf_scan_filter_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
   rclcpp::Publisher<people_msgs::msg::PositionMeasurementArray>::SharedPtr det_pub_;
@@ -328,4 +448,3 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
-

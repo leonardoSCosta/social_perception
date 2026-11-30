@@ -18,6 +18,8 @@
 #include "hri_msgs/msg/group.hpp"
 #include "hri_msgs/msg/ids_list.hpp"
 #include "hri_msgs/msg/ids_match.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
+#include "nav_msgs/msg/odometry.hpp"
 #include "people_msgs/msg/people.hpp"
 #include "people_msgs/msg/person.hpp"
 #include "people_msgs/msg/position_measurement_array.hpp"
@@ -27,6 +29,7 @@
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "social_perception/group_detector.hpp"
+#include "social_perception/lidar_pipeline.hpp"
 #include "social_perception/math_utils.hpp"
 #include "social_perception/mht_tracker.hpp"
 #include "social_perception/occlusion_model.hpp"
@@ -56,6 +59,9 @@ public:
     lidar_detections_topic_ = this->declare_parameter<std::string>(
       "lidar_detections_topic", "/social_perception/lidar_detections");
     scan_topic_ = this->declare_parameter<std::string>("scan_topic", "/base_scan_front_filtered");
+    odom_topic_ = this->declare_parameter<std::string>("odom_topic", "/odometry/filtered");
+    map_topic_ = this->declare_parameter<std::string>("map_topic", "/map");
+    keepout_topic_ = this->declare_parameter<std::string>("keepout_topic", "/keepout_filter_mask");
     people_topic_ = this->declare_parameter<std::string>("people_topic", "/people");
     publish_rate_hz_ = std::max(1.0, this->declare_parameter<double>("publish_rate_hz", 10.0));
 
@@ -72,7 +78,7 @@ public:
     rgbd_max_validation_range_ =
       this->declare_parameter<double>("rgbd_max_validation_range", 2.50);
 
-    // Tracker & MHT parameters
+    // Tracker, Kinematic Confirmation & Occlusion Parameters
     MhtTrackerConfig tcfg;
     const std::string assoc_str =
       this->declare_parameter<std::string>("association_method", "mht");
@@ -80,18 +86,38 @@ public:
       (assoc_str == "gnn") ? AssociationMethod::kGnn : AssociationMethod::kMht;
     tcfg.accel_noise_std = this->declare_parameter<double>("accel_noise_std", 0.75);
     tcfg.occluded_velocity_damping =
-      this->declare_parameter<double>("occluded_velocity_damping", 0.90);
+      this->declare_parameter<double>("occluded_velocity_damping", 0.88);
     tcfg.max_pedestrian_speed = this->declare_parameter<double>("max_pedestrian_speed", 2.60);
     tcfg.stationary_speed_threshold =
       this->declare_parameter<double>("stationary_speed_threshold", 0.12);
     tcfg.gating_chi2_2dof = this->declare_parameter<double>("gating_chi2_2dof", 9.2103);
     tcfg.max_global_hypotheses = this->declare_parameter<int>("max_global_hypotheses", 6);
     tcfg.n_scan_pruning = this->declare_parameter<int>("n_scan_pruning", 3);
+
     tcfg.hits_to_confirm = this->declare_parameter<int>("hits_to_confirm", 3);
+    tcfg.lidar_only_hits_to_confirm =
+      this->declare_parameter<int>("lidar_only_hits_to_confirm", 5);
+    tcfg.min_lidar_displacement_to_confirm =
+      this->declare_parameter<double>("min_lidar_displacement_to_confirm", 0.30);
+    tcfg.turn_displacement_penalty_gain =
+      this->declare_parameter<double>("turn_displacement_penalty_gain", 0.25);
+    tcfg.min_lidar_speed_to_confirm =
+      this->declare_parameter<double>("min_lidar_speed_to_confirm", 0.20);
+    tcfg.max_confirm_heading_mismatch_rad =
+      this->declare_parameter<double>("max_confirm_heading_mismatch_rad", 1.15);
+    tcfg.max_tentative_stationary_age_sec =
+      this->declare_parameter<double>("max_tentative_stationary_age_sec", 1.50);
+
+    tcfg.min_confirmed_hits_for_occlusion =
+      this->declare_parameter<int>("min_confirmed_hits_for_occlusion", 8);
     tcfg.max_visible_miss_time_sec =
-      this->declare_parameter<double>("max_visible_miss_time_sec", 0.90);
+      this->declare_parameter<double>("max_visible_miss_time_sec", 0.80);
+    tcfg.max_out_of_fov_time_sec =
+      this->declare_parameter<double>("max_out_of_fov_time_sec", 0.60);
     tcfg.max_occluded_Hold_time_sec =
-      this->declare_parameter<double>("max_occluded_hold_time_sec", 3.50);
+      this->declare_parameter<double>("max_occluded_hold_time_sec", 3.00);
+    tcfg.static_wall_clearance_m =
+      this->declare_parameter<double>("static_wall_clearance_m", 0.12);
     tcfg.min_birth_separation_m = this->declare_parameter<double>("min_birth_separation_m", 0.45);
     tracker_.setConfig(tcfg);
 
@@ -117,6 +143,30 @@ public:
     marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
       "/social_perception/markers", 10);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
+
+    odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
+      odom_topic_, rclcpp::SensorDataQoS(),
+      [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
+        const double wz = msg->twist.twist.angular.z;
+        if (std::isfinite(wz)) {
+          std::lock_guard<std::mutex> lock(tracker_mutex_);
+          tracker_.setRobotAngularSpeed(std::abs(wz));
+        }
+      });
+
+    auto map_qos = rclcpp::QoS(1).transient_local().reliable();
+    map_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      map_topic_, map_qos,
+      [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        static_map_ = msg;
+      });
+    keepout_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      keepout_topic_, rclcpp::QoS(5),
+      [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        keepout_map_ = msg;
+      });
 
     scan_sub_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
       scan_topic_, rclcpp::SensorDataQoS(),
@@ -157,8 +207,8 @@ public:
 
     RCLCPP_INFO(
       this->get_logger(),
-      "PedestrianTrackerNode ready (assoc='%s', rate=%.1f Hz, libhri=%d, rgbd_2d=%d)",
-      assoc_str.c_str(), publish_rate_hz_, enable_libhri_, enable_rgbd_validation_);
+      "PedestrianTrackerNode ready (assoc='%s', min_lidar_disp=%.2fm, rate=%.1f Hz)",
+      assoc_str.c_str(), tcfg.min_lidar_displacement_to_confirm, publish_rate_hz_);
   }
 
   void initHriListener()
@@ -175,13 +225,70 @@ public:
   }
 
 private:
+  void buildStaticMapViews(
+    const rclcpp::Time & stamp,
+    nav_msgs::msg::OccupancyGrid::SharedPtr & map_hold,
+    nav_msgs::msg::OccupancyGrid::SharedPtr & keepout_hold,
+    std::vector<OccupancyMapView> & out_views)
+  {
+    out_views.clear();
+    {
+      std::lock_guard<std::mutex> lock(map_mutex_);
+      map_hold = static_map_;
+      keepout_hold = keepout_map_;
+    }
+
+    auto addGrid = [this, &stamp, &out_views](
+      const nav_msgs::msg::OccupancyGrid::SharedPtr & grid, int thresh)
+    {
+      if (!grid || grid->data.empty()) {
+        return;
+      }
+      const std::string mframe = grid->header.frame_id.empty() ? "map" : grid->header.frame_id;
+      Eigen::Isometry2d target_to_map = Eigen::Isometry2d::Identity();
+      if (mframe != target_frame_) {
+        try {
+          geometry_msgs::msg::TransformStamped tf_msg;
+          if (tf_buffer_->canTransform(mframe, target_frame_, stamp, tf2::durationFromSec(0.02))) {
+            tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, stamp);
+          } else {
+            tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, tf2::TimePointZero);
+          }
+          const double yaw = tf2::getYaw(tf_msg.transform.rotation);
+          target_to_map.translate(Eigen::Vector2d(
+            tf_msg.transform.translation.x, tf_msg.transform.translation.y));
+          target_to_map.rotate(Eigen::Rotation2Dd(yaw));
+        } catch (const tf2::TransformException &) {
+          return;
+        }
+      }
+      OccupancyMapView v;
+      v.width = static_cast<int>(grid->info.width);
+      v.height = static_cast<int>(grid->info.height);
+      v.resolution = grid->info.resolution;
+      v.origin_x = grid->info.origin.position.x;
+      v.origin_y = grid->info.origin.position.y;
+      v.target_to_map = target_to_map;
+      v.data = &grid->data;
+      v.occupancy_threshold = thresh;
+      out_views.push_back(v);
+    };
+
+    addGrid(map_hold, 50);
+    addGrid(keepout_hold, 1);
+  }
+
   void onScan(const sensor_msgs::msg::LaserScan::SharedPtr scan)
   {
     Eigen::Isometry2d target_to_sensor = Eigen::Isometry2d::Identity();
     if (scan->header.frame_id != target_frame_) {
       try {
-        const auto tf_msg = tf_buffer_->lookupTransform(
-          scan->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.05));
+        const rclcpp::Time scan_stamp(scan->header.stamp);
+        const auto tf_msg = (scan_stamp.nanoseconds() > 0)
+          ? tf_buffer_->lookupTransform(
+              scan->header.frame_id, target_frame_, scan_stamp, tf2::durationFromSec(0.06))
+          : tf_buffer_->lookupTransform(
+              scan->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.05));
         const double yaw = tf2::getYaw(tf_msg.transform.rotation);
         target_to_sensor.translate(Eigen::Vector2d(
           tf_msg.transform.translation.x, tf_msg.transform.translation.y));
@@ -196,11 +303,9 @@ private:
       scan->ranges, scan->angle_min, scan->angle_max, scan->angle_increment, target_to_sensor);
   }
 
-  /**
-   * @brief O(1) 9x9 median lookup in aligned 2D depth image (16UC1 mm or 32FC1 m) without PointCloud2.
-   */
   std::optional<double> sampleRgbdAlignedDepthMeters(
-    const Eigen::Vector2d & pos_target) const
+    const Eigen::Vector2d & pos_target,
+    const rclcpp::Time & stamp) const
   {
     sensor_msgs::msg::Image::SharedPtr depth_msg;
     CameraIntrinsics K;
@@ -219,14 +324,16 @@ private:
 
     Eigen::Isometry3d target_to_depth = Eigen::Isometry3d::Identity();
     try {
-      const auto tf_msg = tf_buffer_->lookupTransform(
-        depth_msg->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.02));
+      const auto tf_msg = (stamp.nanoseconds() > 0 &&
+        tf_buffer_->canTransform(depth_msg->header.frame_id, target_frame_, stamp, tf2::durationFromSec(0.02)))
+          ? tf_buffer_->lookupTransform(depth_msg->header.frame_id, target_frame_, stamp)
+          : tf_buffer_->lookupTransform(
+              depth_msg->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.02));
       target_to_depth = tf2::transformToEigen(tf_msg);
     } catch (const tf2::TransformException &) {
       return std::nullopt;
     }
 
-    // Project shin/knee height (~0.30m) into the 30cm RGB-D optical frame
     const Eigen::Vector3d pt_opt =
       target_to_depth * Eigen::Vector3d(pos_target.x(), pos_target.y(), 0.30);
     if (!pt_opt.allFinite() || pt_opt.z() <= 0.25 || pt_opt.z() > rgbd_max_validation_range_) {
@@ -277,11 +384,19 @@ private:
 
   void onLidarDetections(const people_msgs::msg::PositionMeasurementArray::SharedPtr msg)
   {
+    const rclcpp::Time stamp =
+      (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
+        ? this->now()
+        : rclcpp::Time(msg->header.stamp);
+
     Eigen::Isometry2d msg_to_target = Eigen::Isometry2d::Identity();
     if (!msg->header.frame_id.empty() && msg->header.frame_id != target_frame_) {
       try {
-        const auto tf_msg = tf_buffer_->lookupTransform(
-          target_frame_, msg->header.frame_id, tf2::TimePointZero, tf2::durationFromSec(0.05));
+        const auto tf_msg = (stamp.nanoseconds() > 0)
+          ? tf_buffer_->lookupTransform(
+              target_frame_, msg->header.frame_id, stamp, tf2::durationFromSec(0.06))
+          : tf_buffer_->lookupTransform(
+              target_frame_, msg->header.frame_id, tf2::TimePointZero, tf2::durationFromSec(0.05));
         const double yaw = tf2::getYaw(tf_msg.transform.rotation);
         msg_to_target.translate(Eigen::Vector2d(
           tf_msg.transform.translation.x, tf_msg.transform.translation.y));
@@ -304,14 +419,13 @@ private:
       Eigen::Matrix2d cov;
       cov << pm.covariance[0], pm.covariance[1],
              pm.covariance[3], pm.covariance[4];
-      cov = ensureBoundedSPD2x2(cov, 1e-4, 1.0);
+      cov = ensureBoundedSPD2x2(cov, 1e-4, 4.0);
 
       double conf = std::clamp(pm.reliability, 0.1, 0.99);
 
       if (enable_rgbd_validation_) {
-        const auto d_opt = sampleRgbdAlignedDepthMeters(pos);
+        const auto d_opt = sampleRgbdAlignedDepthMeters(pos, stamp);
         if (d_opt.has_value()) {
-          // Compare expected distance from robot/camera with RGB-D depth at z=0.30m
           try {
             const auto tf_cam = tf_buffer_->lookupTransform(
               target_frame_, latest_depth_img_->header.frame_id,
@@ -321,9 +435,8 @@ private:
               pos.y() - tf_cam.transform.translation.y);
             if (std::abs(*d_opt - expected_d) <= 0.35) {
               conf = std::min(0.99, conf + 0.15);
-              cov *= 0.70;
+              cov *= 0.75;
             } else if (*d_opt > expected_d + 0.55) {
-              // RGB-D sees open space right above the 20cm LiDAR hit -> likely flat floor bump/shoe tip
               conf *= 0.60;
             }
           } catch (const tf2::TransformException &) {
@@ -341,16 +454,17 @@ private:
       batch.push_back(m);
     }
 
-    const rclcpp::Time stamp =
-      (msg->header.stamp.sec == 0 && msg->header.stamp.nanosec == 0)
-        ? this->now()
-        : rclcpp::Time(msg->header.stamp);
+    nav_msgs::msg::OccupancyGrid::SharedPtr map_hold, keepout_hold;
+    std::vector<OccupancyMapView> static_views;
+    buildStaticMapViews(stamp, map_hold, keepout_hold, static_views);
 
     std::lock_guard<std::mutex> lock(tracker_mutex_);
-    tracker_.processMeasurements(stamp.seconds(), batch, &occlusion_model_);
+    tracker_.processMeasurements(stamp.seconds(), batch, &occlusion_model_, static_views);
   }
 
-  void collectAndFuseLibHri(double now_sec)
+  void collectAndFuseLibHri(
+    double now_sec,
+    const std::vector<OccupancyMapView> & static_views)
   {
     if (!enable_libhri_) {
       return;
@@ -373,7 +487,6 @@ private:
 
     std::vector<MultiModalMeasurement> hri_batch;
 
-    // 1. Visual Bodies (from our body_detector_2d_node or external hri_body_detect)
     for (const auto & [bid, body_ptr] : hri_listener_->getBodies()) {
       if (!body_ptr || !body_ptr->valid()) {
         continue;
@@ -406,7 +519,6 @@ private:
       hri_batch.push_back(std::move(m));
     }
 
-    // 2. Faces (e.g. from external hri_face_detect) -> provides gaze/head orientation too!
     for (const auto & [fid, face_ptr] : hri_listener_->getFaces()) {
       if (!face_ptr || !face_ptr->valid()) {
         continue;
@@ -440,7 +552,6 @@ private:
       hri_batch.push_back(std::move(m));
     }
 
-    // 3. External hri_person_manager persons (only when publish_hri_persons_ is false so we don't self-loop)
     if (!publish_hri_persons_) {
       for (const auto & [pid, person_ptr] : hri_listener_->getTrackedPersons()) {
         if (!person_ptr || !person_ptr->valid()) {
@@ -470,7 +581,7 @@ private:
 
     if (!hri_batch.empty()) {
       std::lock_guard<std::mutex> lock(tracker_mutex_);
-      tracker_.processMeasurements(now_sec, hri_batch, &occlusion_model_);
+      tracker_.processMeasurements(now_sec, hri_batch, &occlusion_model_, static_views);
     }
   }
 
@@ -480,18 +591,22 @@ private:
     const rclcpp::Time stamp = this->now();
     const double now_sec = stamp.seconds();
 
-    collectAndFuseLibHri(now_sec);
+    nav_msgs::msg::OccupancyGrid::SharedPtr map_hold, keepout_hold;
+    std::vector<OccupancyMapView> static_views;
+    buildStaticMapViews(stamp, map_hold, keepout_hold, static_views);
+
+    collectAndFuseLibHri(now_sec, static_views);
 
     std::vector<TrackedPedestrian> tracks;
     size_t num_hypotheses = 1;
     {
       std::lock_guard<std::mutex> lock(tracker_mutex_);
       tracker_.predict(now_sec);
+      tracker_.pruneStaticWallCollisions(static_views);
       tracks = tracker_.getActiveTracks();
       num_hypotheses = tracker_.numHypotheses();
     }
 
-    // Social Group (F-formation O-Space / p-Space) Detection
     std::vector<DetectedSocialGroup> groups;
     std::unordered_map<std::string, DetectedSocialGroup> member_to_group;
     if (enable_group_detection_ && tracks.size() >= 2) {
@@ -509,7 +624,6 @@ private:
       }
     }
 
-    // 1. Publish /people (people_msgs/msg/People)
     people_msgs::msg::People people_msg;
     people_msg.header.stamp = stamp;
     people_msg.header.frame_id = target_frame_;
@@ -533,7 +647,6 @@ private:
       p.velocity.z = 0.0;
       p.reliability = trk.reliability;
 
-      // Rich proxemic metadata via standard Person tagnames/tags
       auto addTag = [&p](const std::string & k, const std::string & v) {
         p.tagnames.push_back(k);
         p.tags.push_back(v);
@@ -558,7 +671,6 @@ private:
 
       people_msg.people.push_back(std::move(p));
 
-      // Publish REP-155 /humans/candidate_matches when body or face is bound
       if (!trk.hri_body_id.empty()) {
         hri_msgs::msg::IdsMatch match;
         match.id1 = trk.hri_body_id;
@@ -578,7 +690,6 @@ private:
         matches_pub_->publish(match);
       }
 
-      // Standalone REP-155 /humans/persons/tracked + TF person_<id> when external hri_person_manager is off
       if (publish_hri_persons_) {
         hri_persons_ids.ids.push_back(trk.name);
         active_person_ids.insert(trk.name);
@@ -608,7 +719,6 @@ private:
       pruneStalePersonPublishers(active_person_ids);
     }
 
-    // Publish ROS4HRI Groups
     hri_msgs::msg::IdsList group_ids_msg;
     group_ids_msg.header.stamp = stamp;
     group_ids_msg.header.frame_id = target_frame_;
@@ -697,7 +807,6 @@ private:
       const auto & t = tracks[i];
       const bool occ = (t.status == TrackStatus::kOccluded);
 
-      // Cylinder body
       visualization_msgs::msg::Marker body;
       body.header = header;
       body.ns = "tracked_pedestrians";
@@ -718,7 +827,6 @@ private:
       body.lifetime = rclcpp::Duration::from_seconds(0.25);
       ma.markers.push_back(body);
 
-      // Heading / Velocity arrow
       visualization_msgs::msg::Marker arrow;
       arrow.header = header;
       arrow.ns = "pedestrian_heading";
@@ -741,7 +849,6 @@ private:
       arrow.lifetime = rclcpp::Duration::from_seconds(0.25);
       ma.markers.push_back(arrow);
 
-      // ID Label
       visualization_msgs::msg::Marker label;
       label.header = header;
       label.ns = "pedestrian_labels";
@@ -811,6 +918,9 @@ private:
   std::string target_frame_;
   std::string lidar_detections_topic_;
   std::string scan_topic_;
+  std::string odom_topic_;
+  std::string map_topic_;
+  std::string keepout_topic_;
   std::string people_topic_;
   double publish_rate_hz_ = 10.0;
 
@@ -829,6 +939,10 @@ private:
   LaserOcclusionModel occlusion_model_;
   GroupDetector group_detector_;
 
+  std::mutex map_mutex_;
+  nav_msgs::msg::OccupancyGrid::SharedPtr static_map_;
+  nav_msgs::msg::OccupancyGrid::SharedPtr keepout_map_;
+
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
@@ -839,6 +953,9 @@ private:
   bool has_rgbd_intrinsics_ = false;
   sensor_msgs::msg::Image::SharedPtr latest_depth_img_;
 
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<people_msgs::msg::PositionMeasurementArray>::SharedPtr lidar_det_sub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr rgbd_info_sub_;
@@ -867,4 +984,3 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
-

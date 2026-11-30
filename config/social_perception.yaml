@@ -1,17 +1,18 @@
 lidar_leg_detector_node:
   ros__parameters:
     scan_topic: "/base_scan_front_filtered"
+    odom_topic: "/odometry/filtered"
     target_frame: "odom"
     map_topic: "/map"
     keepout_topic: "/keepout_filter_mask"
     detections_topic: "/social_perception/lidar_detections"
     publish_debug_markers: true
 
-    # Preprocessing & Static Map Filter (Dynamic-Obstacle-Tracker-and-Avoidance-ORCA style)
+    # Range & Post-Segmentation Static Map Filter (applied AFTER IEPF wall rejection!)
     min_range: 0.10
     max_range: 7.50
     use_static_map_filter: true
-    map_inflation_radius: 0.22
+    map_inflation_radius: 0.30
 
     # Configurable Segmentation: "jump_iepf" (obstacle_detector_2 style) | "euclidean"
     segmentation_method: "jump_iepf"
@@ -20,7 +21,10 @@ lidar_leg_detector_node:
     euclidean_cluster_dist: 0.16
     iepf_split_threshold: 0.06
     wall_line_min_length: 0.30
-    wall_line_max_residual: 0.025
+    wall_line_max_residual: 0.028
+    reject_wall_corner_stubs: true
+    wall_corner_index_margin: 4
+    wall_corner_dist_margin: 0.15
     min_cluster_points: 3
     max_cluster_points: 80
 
@@ -31,18 +35,22 @@ lidar_leg_detector_node:
     min_circle_radius: 0.025
     max_circle_radius: 0.18
     max_circle_rmse: 0.035
-    min_leg_confidence: 0.38
+    min_leg_confidence: 0.45
+    allow_sim_cylinder_clusters: false   # Set true to test Gazebo pedestrian_sim r=0.22m cylinders
+    sim_cylinder_max_width: 0.50
+    sim_cylinder_max_radius: 0.28
     cnn_onnx_model_path: ""
     cnn_window_size: 48
     cnn_fallback_to_geometric: true
 
-    # Leg Pairing (20cm shin height)
+    # Leg Pairing & Anisotropic Ego-Motion Covariance
     enable_leg_pairing: true
     min_leg_pair_dist: 0.08
     max_leg_pair_dist: 0.50
     emit_unpaired_legs: true
     paired_pos_std: 0.06
-    unpaired_pos_std: 0.14
+    unpaired_pos_std: 0.12
+    ego_motion_sync_tolerance_s: 0.035
 
 body_detector_2d_node:
   ros__parameters:
@@ -54,7 +62,7 @@ body_detector_2d_node:
     publish_body_tf: true
 
     # OpenCV DNN CPU inference (export yolov8n.onnx with scripts/export_models.py)
-    onnx_model_path: ""
+    onnx_model_path: "/home/leonardo/Repositorios/social_interaction_ws/src/phd/social_perception/scripts/yolov8n.onnx"
     input_width: 320
     input_height: 320
     conf_threshold: 0.40
@@ -70,6 +78,9 @@ pedestrian_tracker_node:
     target_frame: "odom"
     lidar_detections_topic: "/social_perception/lidar_detections"
     scan_topic: "/base_scan_front_filtered"
+    odom_topic: "/odometry/filtered"
+    map_topic: "/map"
+    keepout_topic: "/keepout_filter_mask"
     people_topic: "/people"
     publish_rate_hz: 10.0
 
@@ -87,19 +98,31 @@ pedestrian_tracker_node:
     # Configurable Data Association: "mht" (Murty K-best + N-scan pruning) | "gnn" (Hungarian)
     association_method: "mht"
     accel_noise_std: 0.75
-    occluded_velocity_damping: 0.90
+    occluded_velocity_damping: 0.88
     max_pedestrian_speed: 2.60
     stationary_speed_threshold: 0.12
     gating_chi2_2dof: 9.2103
     max_global_hypotheses: 6
     n_scan_pruning: 3
+
+    # Modality-Differentiated Confirmation (blocks unmapped static table legs & corners!)
     hits_to_confirm: 3
-    max_visible_miss_time_sec: 0.90
-    max_occluded_hold_time_sec: 3.50
+    lidar_only_hits_to_confirm: 5
+    min_lidar_displacement_to_confirm: 0.30
+    turn_displacement_penalty_gain: 0.25
+    min_lidar_speed_to_confirm: 0.20
+    max_confirm_heading_mismatch_rad: 1.15
+    max_tentative_stationary_age_sec: 1.50
+
+    # Strict Occlusion [OCC] & Wall Culling
+    min_confirmed_hits_for_occlusion: 8
+    max_visible_miss_time_sec: 0.80
+    max_out_of_fov_time_sec: 0.60
+    max_occluded_hold_time_sec: 3.00
+    static_wall_clearance_m: 0.12
     min_birth_separation_m: 0.45
 
     # LaserScan Raycasting Occlusion & Group Detection
     occlusion_margin_m: 0.25
     max_sensor_range: 7.50
     enable_group_detection: true
-

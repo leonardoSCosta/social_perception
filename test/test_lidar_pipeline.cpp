@@ -11,7 +11,6 @@ namespace social_perception
 namespace
 {
 
-// Helper: raycast a 2D circle (cx, cy, r) into a synthetic LaserScan
 void stampCircleIntoScan(
   double cx,
   double cy,
@@ -24,7 +23,6 @@ void stampCircleIntoScan(
     const double phi = angle_min + static_cast<double>(i) * angle_inc;
     const double dx = std::cos(phi);
     const double dy = std::sin(phi);
-    // Ray p(t) = t * (dx, dy), |(t*dx - cx)^2 + (t*dy - cy)^2| = r^2
     const double b = -2.0 * (dx * cx + dy * cy);
     const double c = cx * cx + cy * cy - radius * radius;
     const double disc = b * b - 4.0 * c;
@@ -62,7 +60,6 @@ void stampWallSegmentIntoScan(
 
 TEST(LidarPipelineTest, HandlesNanInfZeroAndCollinearPointsSafely)
 {
-  // Collinear points in Taubin circle fit must never divide by zero or emit NaN
   std::vector<LaserPoint2D> collinear = {
     {1.0, 0.0, 1.0, 0.0, 0},
     {1.0, 0.05, 1.001, 0.05, 1},
@@ -72,7 +69,6 @@ TEST(LidarPipelineTest, HandlesNanInfZeroAndCollinearPointsSafely)
   const auto fit = LidarDetectionPipeline::fitCircleTaubin(collinear);
   EXPECT_FALSE(fit.valid);
 
-  // Corrupted scan with NaNs, Infs, negative and zero ranges
   LidarDetectionPipeline pipeline;
   std::vector<float> bad_scan(360, std::numeric_limits<float>::infinity());
   bad_scan[10] = std::numeric_limits<float>::quiet_NaN();
@@ -92,11 +88,9 @@ TEST(LidarPipelineTest, DetectsPairedShinsAndRejectsFlatWall)
   const double angle_inc = 2.0 * M_PI / static_cast<double>(N);
   std::vector<float> ranges(N, std::numeric_limits<float>::infinity());
 
-  // Person at (2.2m, 0.0m) with two shins (r = 0.06m) separated by 0.24m along Y
   stampCircleIntoScan(2.20, -0.12, 0.06, angle_min, angle_inc, ranges);
   stampCircleIntoScan(2.20, +0.12, 0.06, angle_min, angle_inc, ranges);
 
-  // Long flat wall at x = 3.5m, y in [-2.0, 2.0] (must be rejected by IEPF!)
   stampWallSegmentIntoScan({3.5, -2.0}, {3.5, -0.4}, angle_min, angle_inc, ranges);
   stampWallSegmentIntoScan({3.5, +0.4}, {3.5, +2.0}, angle_min, angle_inc, ranges);
 
@@ -117,6 +111,51 @@ TEST(LidarPipelineTest, DetectsPairedShinsAndRejectsFlatWall)
   EXPECT_TRUE(dets[0].covariance.allFinite());
 }
 
+TEST(LidarPipelineTest, RejectsBookshelfLCornerStubsEvenWithoutStaticMap)
+{
+  const int N = 1800;
+  const double angle_min = -M_PI;
+  const double angle_inc = 2.0 * M_PI / static_cast<double>(N);
+  std::vector<float> ranges(N, std::numeric_limits<float>::infinity());
+
+  // L-shaped bookshelf: 1.8m front wall from (2.5, -1.5) to (2.5, +0.3) + short 0.12m side return
+  // from (2.5, +0.3) to (2.62, +0.3) that previously got chopped into a fake single leg!
+  stampWallSegmentIntoScan({2.50, -1.50}, {2.50, +0.30}, angle_min, angle_inc, ranges);
+  stampWallSegmentIntoScan({2.50, +0.30}, {2.62, +0.30}, angle_min, angle_inc, ranges);
+
+  LidarDetectionPipeline pipeline;
+  const auto dets = pipeline.processScan(
+    ranges, angle_min, angle_inc, 0.08, 8.0, Eigen::Isometry2d::Identity());
+  EXPECT_TRUE(dets.empty());
+}
+
+TEST(LidarPipelineTest, InflatesTangentialCovarianceUnderRobotRotation)
+{
+  const int N = 1440;
+  const double angle_min = -M_PI;
+  const double angle_inc = 2.0 * M_PI / static_cast<double>(N);
+  std::vector<float> ranges(N, std::numeric_limits<float>::infinity());
+
+  // Paired legs along +X at (3.5m, 0.0m) -> radial is X, tangential is Y
+  stampCircleIntoScan(3.50, -0.12, 0.06, angle_min, angle_inc, ranges);
+  stampCircleIntoScan(3.50, +0.12, 0.06, angle_min, angle_inc, ranges);
+
+  LidarDetectionPipeline pipeline;
+  EgoMotionState still_ego{Eigen::Vector2d::Zero(), 0.0, 0.0};
+  EgoMotionState spinning_ego{Eigen::Vector2d::Zero(), 0.2, 0.8};
+
+  const auto dets_still = pipeline.processScan(
+    ranges, angle_min, angle_inc, 0.08, 8.0, Eigen::Isometry2d::Identity(), {}, nullptr, &still_ego);
+  const auto dets_spin = pipeline.processScan(
+    ranges, angle_min, angle_inc, 0.08, 8.0, Eigen::Isometry2d::Identity(), {}, nullptr, &spinning_ego);
+
+  ASSERT_EQ(dets_still.size(), 1u);
+  ASSERT_EQ(dets_spin.size(), 1u);
+  // Tangential variance (Y-Y at azimuth 0) must increase substantially under fast robot spin!
+  EXPECT_GT(dets_spin[0].covariance(1, 1), dets_still[0].covariance(1, 1) * 2.0);
+  EXPECT_GT(dets_spin[0].covariance(1, 1), dets_spin[0].covariance(0, 0));
+}
+
 TEST(LidarPipelineTest, StaticMapFilterSuppressesMapPillars)
 {
   const int N = 1080;
@@ -124,10 +163,8 @@ TEST(LidarPipelineTest, StaticMapFilterSuppressesMapPillars)
   const double angle_inc = 2.0 * M_PI / static_cast<double>(N);
   std::vector<float> ranges(N, std::numeric_limits<float>::infinity());
 
-  // Static table leg / pillar at (1.8m, 1.0m)
   stampCircleIntoScan(1.80, 1.00, 0.07, angle_min, angle_inc, ranges);
 
-  // Create 100x100 static map (0.05m resolution, origin 0,0) marking (1.8m, 1.0m) occupied
   std::vector<int8_t> map_data(100 * 100, 0);
   const int mx = static_cast<int>(1.80 / 0.05);
   const int my = static_cast<int>(1.00 / 0.05);
@@ -150,4 +187,3 @@ TEST(LidarPipelineTest, StaticMapFilterSuppressesMapPillars)
 
 }  // namespace
 }  // namespace social_perception
-

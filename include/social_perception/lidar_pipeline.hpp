@@ -29,11 +29,18 @@ enum class ClassifierMethod
 
 struct LaserPoint2D
 {
-  double x = 0.0;        // Position in target frame (e.g., odom)
+  double x = 0.0;        // Deskewed position in target frame (e.g., odom)
   double y = 0.0;
   double range = 0.0;    // Raw polar range in sensor frame (m)
   double angle = 0.0;    // Raw polar angle in sensor frame (rad)
   int scan_index = 0;    // Original ray index in LaserScan
+};
+
+struct EgoMotionState
+{
+  Eigen::Vector2d sensor_origin_target = Eigen::Vector2d::Zero();
+  double linear_speed = 0.0;   // Robot |v| (m/s)
+  double angular_speed = 0.0;  // Robot |omega| (rad/s)
 };
 
 struct OccupancyMapView
@@ -81,31 +88,37 @@ struct LidarPersonDetection
 
 struct LidarPipelineConfig
 {
-  // Preprocessing & Static Map Filter
+  // Preprocessing & Post-Segmentation Static Map Filter
   double min_range = 0.10;
   double max_range = 7.50;
   bool use_static_map_filter = true;
-  double map_inflation_radius = 0.22;
+  double map_inflation_radius = 0.30;
 
-  // Segmentation
+  // Segmentation & Wall / L-Corner Rejection
   SegmentationMethod segmentation_method = SegmentationMethod::kJumpIepf;
   double jump_dist_c0 = 0.12;        // Base jump threshold (m)
   double jump_dist_c1 = 0.035;       // Proportional jump factor
   double euclidean_cluster_dist = 0.16;
   double iepf_split_threshold = 0.06;
   double wall_line_min_length = 0.30;
-  double wall_line_max_residual = 0.025;
+  double wall_line_max_residual = 0.028;
+  bool reject_wall_corner_stubs = true;
+  int wall_corner_index_margin = 4;
+  double wall_corner_dist_margin = 0.15;
   int min_cluster_points = 3;
   int max_cluster_points = 80;
 
-  // Classification (20cm shin/ankle height)
+  // Classification (20cm shin/ankle height, plus optional Gazebo cylinder mode)
   ClassifierMethod classifier_method = ClassifierMethod::kGeometricTaubin;
   double min_leg_width = 0.035;
   double max_leg_width = 0.25;
   double min_circle_radius = 0.025;
   double max_circle_radius = 0.18;
   double max_circle_rmse = 0.035;
-  double min_leg_confidence = 0.38;
+  double min_leg_confidence = 0.45;
+  bool allow_sim_cylinder_clusters = false;
+  double sim_cylinder_max_width = 0.50;
+  double sim_cylinder_max_radius = 0.28;
 
   // 1D-CNN ONNX classifier parameters (upo_laser_people_detector style)
   std::string cnn_onnx_model_path = "";
@@ -113,14 +126,15 @@ struct LidarPipelineConfig
   double cnn_fov_window_rad = 0.50;
   bool cnn_fallback_to_geometric = true;
 
-  // Leg Pairing
+  // Leg Pairing & Anisotropic Ego-Motion Covariance
   bool enable_leg_pairing = true;
   double min_leg_pair_dist = 0.08;
   double max_leg_pair_dist = 0.50;
   bool emit_unpaired_legs = true;
   double unpaired_confidence_scale = 0.65;
   double paired_pos_std = 0.06;
-  double unpaired_pos_std = 0.14;
+  double unpaired_pos_std = 0.12;
+  double ego_motion_sync_tolerance_s = 0.035;
 };
 
 class LidarDetectionPipeline
@@ -149,7 +163,20 @@ public:
     double inflation_radius) noexcept;
 
   /**
-   * @brief Full configurable LiDAR 2D detection pipeline.
+   * @brief Run full segmentation (IEPF + corner rejection) -> static map filter -> classification
+   * -> leg pairing -> ego-motion covariance inflation on pre-deskewed 2D points.
+   */
+  std::vector<LidarPersonDetection> processDeskewedPoints(
+    const std::vector<LaserPoint2D> & valid_pts,
+    const std::vector<float> & raw_ranges,
+    double angle_min,
+    double angle_increment,
+    const std::vector<OccupancyMapView> & static_maps = {},
+    const EgoMotionState & ego_motion = EgoMotionState{},
+    std::vector<LegClusterCandidate> * debug_clusters = nullptr);
+
+  /**
+   * @brief Convenience overload transforming a raw LaserScan with a rigid sensor_to_target pose.
    */
   std::vector<LidarPersonDetection> processScan(
     const std::vector<float> & ranges,
@@ -159,14 +186,35 @@ public:
     double scan_range_max,
     const Eigen::Isometry2d & sensor_to_target,
     const std::vector<OccupancyMapView> & static_maps = {},
-    std::vector<LegClusterCandidate> * debug_clusters = nullptr);
+    std::vector<LegClusterCandidate> * debug_clusters = nullptr,
+    const EgoMotionState * optional_ego_motion = nullptr);
 
 private:
+  struct RejectedWallSegment
+  {
+    LaserPoint2D start_pt;
+    LaserPoint2D end_pt;
+  };
+
   void splitIepfRecursive(
     const std::vector<LaserPoint2D> & segment,
     size_t first,
     size_t last,
-    std::vector<std::vector<LaserPoint2D>> & out_subsegments) const;
+    std::vector<std::vector<LaserPoint2D>> & out_subsegments,
+    std::vector<RejectedWallSegment> & out_rejected_walls) const;
+
+  bool isAttachedToRejectedWall(
+    const std::vector<LaserPoint2D> & subseg,
+    const std::vector<RejectedWallSegment> & rejected_walls) const noexcept;
+
+  bool isClusterOnStaticMap(
+    const std::vector<LaserPoint2D> & subseg,
+    const std::vector<OccupancyMapView> & static_maps) const noexcept;
+
+  Eigen::Matrix2d computeEgoMotionAwareCovariance(
+    const Eigen::Vector2d & pos_target,
+    double base_std,
+    const EgoMotionState & ego_motion) const noexcept;
 
   LegClusterCandidate evaluateCluster(
     const std::vector<LaserPoint2D> & pts,
@@ -180,7 +228,8 @@ private:
     double angle_increment) const;
 
   std::vector<LidarPersonDetection> pairLegCandidates(
-    const std::vector<LegClusterCandidate> & legs) const;
+    const std::vector<LegClusterCandidate> & legs,
+    const EgoMotionState & ego_motion) const;
 
   LidarPipelineConfig config_;
   mutable cv::dnn::Net cnn_net_;
@@ -190,4 +239,3 @@ private:
 }  // namespace social_perception
 
 #endif  // SOCIAL_PERCEPTION__LIDAR_PIPELINE_HPP_
-
