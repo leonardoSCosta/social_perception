@@ -1,0 +1,210 @@
+#ifndef SOCIAL_PERCEPTION__MHT_TRACKER_HPP_
+#define SOCIAL_PERCEPTION__MHT_TRACKER_HPP_
+
+#include <Eigen/Core>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "social_perception/kalman_models.hpp"
+#include "social_perception/occlusion_model.hpp"
+
+namespace social_perception
+{
+
+enum class AssociationMethod
+{
+  kMht = 0,  // Track-Oriented Multiple Hypothesis Tracking (Murty K-best + N-scan pruning)
+  kGnn = 1   // Global Nearest Neighbor (single-hypothesis Hungarian)
+};
+
+enum class TrackStatus
+{
+  kTentative = 0,
+  kConfirmed = 1,
+  kOccluded = 2,
+  kDeleted = 3
+};
+
+enum class ModalitySource
+{
+  kLidar = 0,
+  kVisionBody = 1,
+  kVisionFace = 2,
+  kHriPerson = 3
+};
+
+struct MultiModalMeasurement
+{
+  ModalitySource source = ModalitySource::kLidar;
+  bool is_polar = false;
+
+  // Cartesian fields (target frame)
+  Eigen::Vector2d position = Eigen::Vector2d::Zero();
+  Eigen::Matrix2d covariance = Eigen::Matrix2d::Identity() * 0.04;
+
+  // Polar fields (bearing/range relative to sensor_origin in target frame)
+  Eigen::Vector2d sensor_origin = Eigen::Vector2d::Zero();
+  double bearing_rad = 0.0;
+  double range_m = 0.0;
+  double bearing_std = 0.035;
+  double range_std = 0.45;
+
+  double confidence = 0.7;
+  bool is_paired_legs = false;
+  std::string hri_id;                     // Optional body_id, face_id, or person_id
+  std::optional<double> observed_yaw_rad; // E.g. from face gaze / person TF
+};
+
+struct TrackedPedestrian
+{
+  uint64_t track_id = 0;
+  std::string name;           // Stable string ID ("p0001" or bound HRI person ID)
+  std::string hri_person_id;
+  std::string hri_body_id;
+  std::string hri_face_id;
+  std::string group_id;
+
+  TrackStatus status = TrackStatus::kTentative;
+  VisibilityState visibility = VisibilityState::kVisible;
+
+  Eigen::Vector2d position = Eigen::Vector2d::Zero();
+  Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
+  Eigen::Matrix4d covariance = Eigen::Matrix4d::Identity() * 0.25;
+
+  double yaw = 0.0;
+  bool has_valid_orientation = false;
+  bool is_stationary = true;
+  double reliability = 0.5;
+  double age_sec = 0.0;
+  double time_since_update_sec = 0.0;
+};
+
+struct MhtTrackerConfig
+{
+  AssociationMethod association_method = AssociationMethod::kMht;
+
+  // Motion & Filter Parameters
+  double accel_noise_std = 0.75;
+  double occluded_velocity_damping = 0.90;
+  double max_pedestrian_speed = 2.60;
+  double stationary_speed_threshold = 0.12;
+  double init_vel_std = 0.85;
+
+  // Gating & MHT Parameters
+  double gating_chi2_2dof = 9.2103;   // 99% 2-DOF chi-square gate
+  int max_global_hypotheses = 6;      // K-best Murty hypotheses per scan
+  int n_scan_pruning = 3;             // N-scan tree commit depth
+  double prob_detection_visible = 0.85;
+  double prob_detection_occluded = 0.15;
+  double clutter_spatial_density = 0.03;
+  double new_track_cost = 4.2;
+
+  // Track Lifecycle
+  int hits_to_confirm = 3;
+  int confirm_Immediately_if_multimodal = 2;
+  double max_visible_miss_time_sec = 0.90;
+  double max_occluded_Hold_time_sec = 3.50;
+  double min_birth_separation_m = 0.45;
+};
+
+/**
+ * @brief Multi-Modal Pedestrian Tracker supporting both Track-Oriented MHT and GNN
+ * with explicit LaserScan occlusion awareness and ROS4HRI identity persistence.
+ */
+class MultiModalMhtTracker
+{
+public:
+  explicit MultiModalMhtTracker(const MhtTrackerConfig & config = MhtTrackerConfig{});
+
+  void setConfig(const MhtTrackerConfig & config) noexcept { config_ = config; }
+  const MhtTrackerConfig & getConfig() const noexcept { return config_; }
+
+  void reset();
+
+  /**
+   * @brief Advance all hypothesis worlds to timestamp_sec.
+   */
+  void predict(double timestamp_sec);
+
+  /**
+   * @brief Process a batch of synchronous/near-synchronous measurements from a modality
+   * using MHT (or GNN) data association and occlusion checking.
+   */
+  void processMeasurements(
+    double timestamp_sec,
+    const std::vector<MultiModalMeasurement> & measurements,
+    const LaserOcclusionModel * occlusion_model = nullptr);
+
+  /**
+   * @brief Retrieve confirmed and actively coasting (occluded) pedestrian tracks from the
+   * highest-likelihood hypothesis world.
+   */
+  std::vector<TrackedPedestrian> getActiveTracks() const;
+
+  size_t numHypotheses() const noexcept { return worlds_.size(); }
+
+private:
+  struct TrackHypothesisState
+  {
+    uint64_t track_id = 0;
+    std::string name;
+    std::string hri_person_id;
+    std::string hri_body_id;
+    std::string hri_face_id;
+
+    PedestrianSrEkf filter;
+    TrackStatus status = TrackStatus::kTentative;
+    VisibilityState visibility = VisibilityState::kVisible;
+
+    int total_hits = 1;
+    int consecutive_misses = 0;
+    bool seen_lidar = false;
+    bool seen_vision = false;
+
+    double creation_time_sec = 0.0;
+    double last_update_time_sec = 0.0;
+
+    double heading_yaw = 0.0;
+    bool has_heading = false;
+    double reliability = 0.5;
+
+    std::deque<int> assoc_history;  // Recent scan measurement indices for N-scan pruning
+  };
+
+  struct HypothesisWorld
+  {
+    double log_likelihood = 0.0;
+    std::vector<TrackHypothesisState> tracks;
+  };
+
+  TrackHypothesisState createNewTrack(
+    const MultiModalMeasurement & meas,
+    double timestamp_sec);
+
+  void updateTrackWithMeasurement(
+    TrackHypothesisState & trk,
+    const MultiModalMeasurement & meas,
+    double timestamp_sec) const;
+
+  void applyMissedDetection(
+    TrackHypothesisState & trk,
+    VisibilityState vis,
+    double timestamp_sec) const;
+
+  void pruneAndNormalizeWorlds();
+
+  MhtTrackerConfig config_;
+  std::vector<HypothesisWorld> worlds_;
+  std::optional<double> last_predict_time_sec_;
+  uint64_t next_track_id_ = 1;
+  std::unordered_map<std::string, uint64_t> hri_person_to_track_id_;
+};
+
+}  // namespace social_perception
+
+#endif  // SOCIAL_PERCEPTION__MHT_TRACKER_HPP_
+

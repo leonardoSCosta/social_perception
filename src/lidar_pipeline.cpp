@@ -1,0 +1,628 @@
+#include "social_perception/lidar_pipeline.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <numeric>
+
+#include "opencv2/core.hpp"
+#include "social_perception/math_utils.hpp"
+
+namespace social_perception
+{
+
+LidarDetectionPipeline::LidarDetectionPipeline(const LidarPipelineConfig & config)
+: config_(config)
+{
+  if (!config_.cnn_onnx_model_path.empty()) {
+    loadOnnxModel(config_.cnn_onnx_model_path);
+  }
+}
+
+void LidarDetectionPipeline::setConfig(const LidarPipelineConfig & config)
+{
+  const bool reload_model =
+    (config.cnn_onnx_model_path != config_.cnn_onnx_model_path) &&
+    !config.cnn_onnx_model_path.empty();
+  config_ = config;
+  if (reload_model) {
+    loadOnnxModel(config_.cnn_onnx_model_path);
+  }
+}
+
+bool LidarDetectionPipeline::loadOnnxModel(const std::string & model_path)
+{
+  cnn_loaded_ = false;
+  if (model_path.empty() || !std::filesystem::exists(model_path)) {
+    return false;
+  }
+  try {
+    cnn_net_ = cv::dnn::readNetFromONNX(model_path);
+    cnn_net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+    cnn_net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+    cnn_loaded_ = !cnn_net_.empty();
+  } catch (const cv::Exception &) {
+    cnn_loaded_ = false;
+  }
+  return cnn_loaded_;
+}
+
+CircleFitResult LidarDetectionPipeline::fitCircleTaubin(
+  const std::vector<LaserPoint2D> & pts) noexcept
+{
+  CircleFitResult res;
+  const size_t n = pts.size();
+  if (n < 3) {
+    return res;
+  }
+
+  double mean_x = 0.0;
+  double mean_y = 0.0;
+  for (const auto & p : pts) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+      return res;
+    }
+    mean_x += p.x;
+    mean_y += p.y;
+  }
+  mean_x /= static_cast<double>(n);
+  mean_y /= static_cast<double>(n);
+
+  double mxx = 0.0, myy = 0.0, mxy = 0.0, mxz = 0.0, myz = 0.0, mzz = 0.0;
+  for (const auto & p : pts) {
+    const double xi = p.x - mean_x;
+    const double yi = p.y - mean_y;
+    const double zi = xi * xi + yi * yi;
+    mxx += xi * xi;
+    myy += yi * yi;
+    mxy += xi * yi;
+    mxz += xi * zi;
+    myz += yi * zi;
+    mzz += zi * zi;
+  }
+  const double inv_n = 1.0 / static_cast<double>(n);
+  mxx *= inv_n;
+  myy *= inv_n;
+  mxy *= inv_n;
+  mxz *= inv_n;
+  myz *= inv_n;
+  mzz *= inv_n;
+
+  const double mz = mxx + myy;
+  if (mz < 1e-10) {
+    return res;
+  }
+
+  const double cov_xy = mxx * myy - mxy * mxy;
+  const double var_z = mzz - mz * mz;
+  const double a3 = 4.0 * mz;
+  const double a2 = -3.0 * mz * mz - mzz;
+  const double a1 = var_z * mz + 4.0 * cov_xy * mz - mxz * mxz - myz * myz;
+  const double a0 = mxz * (mxz * myy - myz * mxy) + myz * (myz * mxx - mxz * mxy) - var_z * cov_xy;
+
+  if (!std::isfinite(a0) || !std::isfinite(a1) || !std::isfinite(a2) || !std::isfinite(a3)) {
+    return res;
+  }
+
+  // Newton-Raphson root finding starting at x = 0 (guaranteed to converge to smallest non-negative root)
+  double x = 0.0;
+  double y = a0;
+  for (int iter = 0; iter < 12; ++iter) {
+    const double dy = a1 + x * (2.0 * a2 + x * 3.0 * a3);
+    if (std::abs(dy) < 1e-14) {
+      break;
+    }
+    const double x_next = std::max(0.0, x - y / dy);
+    const double y_next = a0 + x_next * (a1 + x_next * (a2 + x_next * a3));
+    if (std::abs(x_next - x) < 1e-12 || std::abs(y_next) >= std::abs(y)) {
+      x = x_next;
+      break;
+    }
+    x = x_next;
+    y = y_next;
+  }
+
+  const double det = x * x - x * mz + cov_xy;
+  if (!std::isfinite(det) || std::abs(det) < 1e-10) {
+    // Points are collinear or degenerate
+    return res;
+  }
+
+  const double cx_local = (mxz * (myy - x) - myz * mxy) / (2.0 * det);
+  const double cy_local = (myz * (mxx - x) - mxz * mxy) / (2.0 * det);
+  const double r_sq = cx_local * cx_local + cy_local * cy_local + mz;
+  if (!std::isfinite(r_sq) || r_sq <= 1e-8 || r_sq > 25.0) {
+    return res;
+  }
+
+  res.center_x = cx_local + mean_x;
+  res.center_y = cy_local + mean_y;
+  res.radius = std::sqrt(r_sq);
+
+  double sq_err = 0.0;
+  for (const auto & p : pts) {
+    const double d = std::hypot(p.x - res.center_x, p.y - res.center_y) - res.radius;
+    sq_err += d * d;
+  }
+  res.rmse = std::sqrt(sq_err * inv_n);
+  res.valid = std::isfinite(res.center_x) && std::isfinite(res.center_y) &&
+              std::isfinite(res.radius) && std::isfinite(res.rmse);
+  return res;
+}
+
+bool LidarDetectionPipeline::isNearStaticObstacle(
+  const Eigen::Vector2d & pt_target,
+  const OccupancyMapView & map_view,
+  double inflation_radius) noexcept
+{
+  if (!map_view.data || map_view.width <= 0 || map_view.height <= 0 ||
+      map_view.resolution <= 1e-6 || !pt_target.allFinite())
+  {
+    return false;
+  }
+
+  const Eigen::Vector2d pt_map = map_view.target_to_map * pt_target;
+  const int mx = static_cast<int>(std::floor((pt_map.x() - map_view.origin_x) / map_view.resolution));
+  const int my = static_cast<int>(std::floor((pt_map.y() - map_view.origin_y) / map_view.resolution));
+
+  if (mx < 0 || mx >= map_view.width || my < 0 || my >= map_view.height) {
+    return false;
+  }
+
+  const int pad_cells = std::max(0, static_cast<int>(std::ceil(inflation_radius / map_view.resolution)));
+  const double r_sq = inflation_radius * inflation_radius;
+
+  for (int dy = -pad_cells; dy <= pad_cells; ++dy) {
+    const int ny = my + dy;
+    if (ny < 0 || ny >= map_view.height) {
+      continue;
+    }
+    for (int dx = -pad_cells; dx <= pad_cells; ++dx) {
+      const int nx = mx + dx;
+      if (nx < 0 || nx >= map_view.width) {
+        continue;
+      }
+      const double cell_dist_sq =
+        (dx * map_view.resolution) * (dx * map_view.resolution) +
+        (dy * map_view.resolution) * (dy * map_view.resolution);
+      if (pad_cells > 0 && cell_dist_sq > r_sq + map_view.resolution * map_view.resolution) {
+        continue;
+      }
+      const size_t idx = static_cast<size_t>(ny) * static_cast<size_t>(map_view.width) +
+                         static_cast<size_t>(nx);
+      if (idx < map_view.data->size()) {
+        const int8_t val = (*map_view.data)[idx];
+        if (val >= map_view.occupancy_threshold) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+void LidarDetectionPipeline::splitIepfRecursive(
+  const std::vector<LaserPoint2D> & segment,
+  size_t first,
+  size_t last,
+  std::vector<std::vector<LaserPoint2D>> & out_subsegments) const
+{
+  if (last <= first) {
+    return;
+  }
+  const size_t count = last - first + 1;
+  if (count < static_cast<size_t>(config_.min_cluster_points)) {
+    return;
+  }
+
+  const auto & p_start = segment[first];
+  const auto & p_end = segment[last];
+  const double vx = p_end.x - p_start.x;
+  const double vy = p_end.y - p_start.y;
+  const double chord_len = std::hypot(vx, vy);
+
+  double max_dev = 0.0;
+  size_t split_idx = first;
+
+  if (chord_len > 1e-6) {
+    for (size_t i = first + 1; i < last; ++i) {
+      const double dev =
+        std::abs(vy * segment[i].x - vx * segment[i].y + p_end.x * p_start.y - p_end.y * p_start.x) /
+        chord_len;
+      if (dev > max_dev) {
+        max_dev = dev;
+        split_idx = i;
+      }
+    }
+  }
+
+  // Split L-corners or wide multi-object blobs
+  if (max_dev > config_.iepf_split_threshold && chord_len > config_.max_leg_width &&
+      split_idx > first + 1 && split_idx + 1 < last)
+  {
+    splitIepfRecursive(segment, first, split_idx, out_subsegments);
+    splitIepfRecursive(segment, split_idx, last, out_subsegments);
+    return;
+  }
+
+  // Reject long flat wall/furniture segments
+  if (chord_len >= config_.wall_line_min_length && max_dev <= config_.wall_line_max_residual) {
+    return;
+  }
+
+  out_subsegments.emplace_back(
+    segment.begin() + static_cast<std::ptrdiff_t>(first),
+    segment.begin() + static_cast<std::ptrdiff_t>(last + 1));
+}
+
+LegClusterCandidate LidarDetectionPipeline::evaluateCluster(
+  const std::vector<LaserPoint2D> & pts,
+  const std::vector<float> & raw_ranges) const
+{
+  LegClusterCandidate cand;
+  cand.points = pts;
+  cand.num_points = static_cast<int>(pts.size());
+  if (pts.empty()) {
+    return cand;
+  }
+
+  Eigen::Vector2d sum = Eigen::Vector2d::Zero();
+  for (const auto & p : pts) {
+    sum.x() += p.x;
+    sum.y() += p.y;
+  }
+  cand.center = sum / static_cast<double>(pts.size());
+  cand.width = std::hypot(pts.back().x - pts.front().x, pts.back().y - pts.front().y);
+
+  // Compute max perpendicular deviation from endpoint chord
+  if (cand.width > 1e-6 && pts.size() >= 3) {
+    const double vx = pts.back().x - pts.front().x;
+    const double vy = pts.back().y - pts.front().y;
+    for (size_t i = 1; i + 1 < pts.size(); ++i) {
+      const double dev = std::abs(
+        vy * pts[i].x - vx * pts[i].y + pts.back().x * pts.front().y - pts.back().y * pts.front().x) /
+        cand.width;
+      cand.line_max_deviation = std::max(cand.line_max_deviation, dev);
+    }
+  }
+
+  // Boundary jump / shadow check: a free-standing leg has background rays farther behind it (or inf)
+  int jumps_behind = 0;
+  const int idx_left = pts.front().scan_index - 1;
+  const int idx_right = pts.back().scan_index + 1;
+  if (idx_left >= 0 && static_cast<size_t>(idx_left) < raw_ranges.size()) {
+    const float r_neighbor = raw_ranges[static_cast<size_t>(idx_left)];
+    if (!std::isfinite(r_neighbor) || r_neighbor > pts.front().range + 0.12) {
+      ++jumps_behind;
+    }
+  } else {
+    ++jumps_behind;
+  }
+  if (idx_right >= 0 && static_cast<size_t>(idx_right) < raw_ranges.size()) {
+    const float r_neighbor = raw_ranges[static_cast<size_t>(idx_right)];
+    if (!std::isfinite(r_neighbor) || r_neighbor > pts.back().range + 0.12) {
+      ++jumps_behind;
+    }
+  } else {
+    ++jumps_behind;
+  }
+  cand.boundary_jump_score = 0.5 * static_cast<double>(jumps_behind);
+
+  // Taubin circle fit
+  const CircleFitResult circle = fitCircleTaubin(pts);
+  if (circle.valid) {
+    cand.fitted_radius = circle.radius;
+    cand.circle_rmse = circle.rmse;
+    // Shift center slightly away from sensor along the shin radius if circle fit is well-conditioned
+    if (circle.radius >= config_.min_circle_radius && circle.radius <= config_.max_circle_radius &&
+        std::hypot(circle.center_x - cand.center.x(), circle.center_y - cand.center.y()) < 0.15)
+    {
+      cand.center = Eigen::Vector2d(circle.center_x, circle.center_y);
+    }
+  }
+
+  return cand;
+}
+
+double LidarDetectionPipeline::scoreGeometricTaubin(const LegClusterCandidate & cand) const noexcept
+{
+  if (cand.num_points < config_.min_cluster_points ||
+      cand.num_points > config_.max_cluster_points)
+  {
+    return 0.0;
+  }
+  if (cand.width < config_.min_leg_width || cand.width > config_.max_leg_width) {
+    return 0.0;
+  }
+
+  // Optimal shin width around ~0.10m
+  const double width_mid = 0.11;
+  const double width_span = std::max(0.05, config_.max_leg_width - width_mid);
+  const double width_score = std::clamp(
+    1.0 - std::abs(cand.width - width_mid) / (width_span * 1.25), 0.15, 1.0);
+
+  double circle_score = 0.45;
+  if (cand.fitted_radius > 0.0) {
+    if (cand.fitted_radius >= config_.min_circle_radius &&
+        cand.fitted_radius <= config_.max_circle_radius &&
+        cand.circle_rmse <= config_.max_circle_rmse)
+    {
+      const double rmse_ratio = cand.circle_rmse / std::max(1e-4, config_.max_circle_rmse);
+      circle_score = std::clamp(1.0 - 0.5 * rmse_ratio, 0.5, 1.0);
+    } else if (cand.fitted_radius > config_.max_circle_radius * 2.5 && cand.width > 0.18) {
+      // Very flat arc wider than 18cm -> likely flat box/wall side
+      return 0.10;
+    }
+  }
+
+  const double shadow_score = 0.35 + 0.65 * cand.boundary_jump_score;
+  const double pts_bonus = std::min(1.0, static_cast<double>(cand.num_points) / 6.0);
+
+  const double score = 0.35 * width_score + 0.35 * circle_score +
+                       0.20 * shadow_score + 0.10 * pts_bonus;
+  return std::clamp(score, 0.0, 1.0);
+}
+
+double LidarDetectionPipeline::scoreCnn1d(
+  const LegClusterCandidate & cand,
+  const std::vector<float> & raw_ranges,
+  double /*angle_min*/,
+  double angle_increment) const
+{
+  if (!cnn_loaded_ || raw_ranges.empty() || std::abs(angle_increment) < 1e-7) {
+    return config_.cnn_fallback_to_geometric ? scoreGeometricTaubin(cand) : 0.0;
+  }
+
+  const int W = std::max(8, config_.cnn_window_size);
+  const int center_idx = cand.points[cand.points.size() / 2].scan_index;
+  const double ref_range = cand.points[cand.points.size() / 2].range;
+  const double half_rays =
+    std::max(1.0, 0.5 * config_.cnn_fov_window_rad / std::abs(angle_increment));
+
+  cv::Mat blob(1, W, CV_32F);
+  float * ptr = blob.ptr<float>(0);
+  for (int k = 0; k < W; ++k) {
+    const double u = (W > 1) ? (2.0 * k / static_cast<double>(W - 1) - 1.0) : 0.0;
+    const int ray_idx = std::clamp(
+      static_cast<int>(std::llround(center_idx + u * half_rays)),
+      0, static_cast<int>(raw_ranges.size()) - 1);
+    float r = raw_ranges[static_cast<size_t>(ray_idx)];
+    if (!std::isfinite(r) || r <= 0.0f) {
+      r = static_cast<float>(config_.max_range);
+    }
+    const double rel = std::clamp(static_cast<double>(r) - ref_range, -1.5, 1.5);
+    ptr[k] = static_cast<float>(rel);
+  }
+
+  try {
+    const std::vector<int> shape = {1, 1, W};
+    cv::Mat input_3d = blob.reshape(1, shape);
+    cnn_net_.setInput(input_3d);
+    cv::Mat out = cnn_net_.forward();
+    if (out.total() == 1) {
+      const float val = out.at<float>(0);
+      return std::isfinite(val) ? std::clamp(static_cast<double>(val), 0.0, 1.0) : 0.0;
+    } else if (out.total() >= 2) {
+      const float l0 = out.at<float>(0);
+      const float l1 = out.at<float>(1);
+      const float m = std::max(l0, l1);
+      const double p1 = std::exp(l1 - m) / (std::exp(l0 - m) + std::exp(l1 - m));
+      return std::isfinite(p1) ? std::clamp(p1, 0.0, 1.0) : 0.0;
+    }
+  } catch (const cv::Exception &) {
+    if (config_.cnn_fallback_to_geometric) {
+      return scoreGeometricTaubin(cand);
+    }
+  }
+  return 0.0;
+}
+
+std::vector<LidarPersonDetection> LidarDetectionPipeline::pairLegCandidates(
+  const std::vector<LegClusterCandidate> & legs) const
+{
+  std::vector<LidarPersonDetection> detections;
+  if (legs.empty()) {
+    return detections;
+  }
+
+  const size_t n = legs.size();
+  std::vector<bool> paired(n, false);
+
+  if (config_.enable_leg_pairing && n >= 2) {
+    struct PairCand
+    {
+      size_t i;
+      size_t j;
+      double dist;
+      double score;
+    };
+    std::vector<PairCand> pairs;
+    for (size_t i = 0; i < n; ++i) {
+      for (size_t j = i + 1; j < n; ++j) {
+        const double d = (legs[i].center - legs[j].center).norm();
+        if (d >= config_.min_leg_pair_dist && d <= config_.max_leg_pair_dist) {
+          // Prefer natural human stance (~0.24m) and high leg confidences
+          const double stance_fit = 1.0 - std::abs(d - 0.25) / std::max(0.25, config_.max_leg_pair_dist);
+          const double score = 0.5 * (legs[i].confidence + legs[j].confidence) + 0.2 * stance_fit;
+          pairs.push_back({i, j, d, score});
+        }
+      }
+    }
+
+    std::sort(pairs.begin(), pairs.end(), [](const PairCand & a, const PairCand & b) {
+      return a.score > b.score;
+    });
+
+    const double var_paired = std::max(1e-4, config_.paired_pos_std * config_.paired_pos_std);
+    for (const auto & pr : pairs) {
+      if (paired[pr.i] || paired[pr.j]) {
+        continue;
+      }
+      paired[pr.i] = true;
+      paired[pr.j] = true;
+
+      LidarPersonDetection det;
+      det.position = 0.5 * (legs[pr.i].center + legs[pr.j].center);
+      det.covariance = Eigen::Matrix2d::Identity() * var_paired;
+      det.confidence = std::clamp(
+        0.5 * (legs[pr.i].confidence + legs[pr.j].confidence) * 1.20, 0.0, 0.99);
+      det.is_paired_legs = true;
+      detections.push_back(det);
+    }
+  }
+
+  if (!config_.enable_leg_pairing || config_.emit_unpaired_legs) {
+    const double var_unpaired = std::max(1e-4, config_.unpaired_pos_std * config_.unpaired_pos_std);
+    for (size_t i = 0; i < n; ++i) {
+      if (paired[i]) {
+        continue;
+      }
+      LidarPersonDetection det;
+      det.position = legs[i].center;
+      det.covariance = Eigen::Matrix2d::Identity() * var_unpaired;
+      det.confidence = std::clamp(legs[i].confidence * config_.unpaired_confidence_scale, 0.0, 0.90);
+      det.is_paired_legs = false;
+      detections.push_back(det);
+    }
+  }
+
+  return detections;
+}
+
+std::vector<LidarPersonDetection> LidarDetectionPipeline::processScan(
+  const std::vector<float> & ranges,
+  double angle_min,
+  double angle_increment,
+  double scan_range_min,
+  double scan_range_max,
+  const Eigen::Isometry2d & sensor_to_target,
+  const std::vector<OccupancyMapView> & static_maps,
+  std::vector<LegClusterCandidate> * debug_clusters)
+{
+  if (debug_clusters) {
+    debug_clusters->clear();
+  }
+  if (ranges.empty() || !std::isfinite(angle_min) || !std::isfinite(angle_increment) ||
+      !sensor_to_target.matrix().allFinite())
+  {
+    return {};
+  }
+
+  const double r_min = std::max(config_.min_range, std::isfinite(scan_range_min) ? scan_range_min : 0.0);
+  const double r_max = std::min(config_.max_range, std::isfinite(scan_range_max) ? scan_range_max : config_.max_range);
+
+  std::vector<LaserPoint2D> valid_pts;
+  valid_pts.reserve(ranges.size());
+
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    const double r = static_cast<double>(ranges[i]);
+    if (!std::isfinite(r) || r < r_min || r > r_max) {
+      continue;
+    }
+    const double angle = angle_min + static_cast<double>(i) * angle_increment;
+    const Eigen::Vector2d p_sensor(r * std::cos(angle), r * std::sin(angle));
+    const Eigen::Vector2d p_target = sensor_to_target * p_sensor;
+    if (!p_target.allFinite()) {
+      continue;
+    }
+
+    if (config_.use_static_map_filter && !static_maps.empty()) {
+      bool on_static = false;
+      for (const auto & m : static_maps) {
+        if (isNearStaticObstacle(p_target, m, config_.map_inflation_radius)) {
+          on_static = true;
+          break;
+        }
+      }
+      if (on_static) {
+        continue;
+      }
+    }
+
+    valid_pts.push_back({p_target.x(), p_target.y(), r, angle, static_cast<int>(i)});
+  }
+
+  if (valid_pts.size() < static_cast<size_t>(config_.min_cluster_points)) {
+    return {};
+  }
+
+  // Stage 2: Segmentation
+  std::vector<std::vector<LaserPoint2D>> raw_segments;
+  std::vector<LaserPoint2D> current;
+  current.push_back(valid_pts.front());
+
+  for (size_t i = 1; i < valid_pts.size(); ++i) {
+    const auto & prev = valid_pts[i - 1];
+    const auto & curr = valid_pts[i];
+    const double dist = std::hypot(curr.x - prev.x, curr.y - prev.y);
+    const int idx_gap = std::abs(curr.scan_index - prev.scan_index);
+
+    double threshold = config_.euclidean_cluster_dist;
+    if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
+      threshold = config_.jump_dist_c0 + config_.jump_dist_c1 * std::min(prev.range, curr.range);
+    }
+
+    if (dist <= threshold && idx_gap <= 8) {
+      current.push_back(curr);
+    } else {
+      if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
+        raw_segments.push_back(std::move(current));
+      }
+      current.clear();
+      current.push_back(curr);
+    }
+  }
+  if (current.size() >= static_cast<size_t>(config_.min_cluster_points)) {
+    raw_segments.push_back(std::move(current));
+  }
+
+  std::vector<std::vector<LaserPoint2D>> refined_segments;
+  if (config_.segmentation_method == SegmentationMethod::kJumpIepf) {
+    for (const auto & seg : raw_segments) {
+      splitIepfRecursive(seg, 0, seg.size() - 1, refined_segments);
+    }
+  } else {
+    refined_segments = std::move(raw_segments);
+  }
+
+  // Stage 3: Classification
+  std::vector<LegClusterCandidate> leg_candidates;
+  leg_candidates.reserve(refined_segments.size());
+
+  for (const auto & seg : refined_segments) {
+    if (static_cast<int>(seg.size()) < config_.min_cluster_points ||
+        static_cast<int>(seg.size()) > config_.max_cluster_points)
+    {
+      continue;
+    }
+
+    LegClusterCandidate cand = evaluateCluster(seg, ranges);
+    switch (config_.classifier_method) {
+      case ClassifierMethod::kGeometricTaubin:
+        cand.confidence = scoreGeometricTaubin(cand);
+        break;
+      case ClassifierMethod::kCnn1dOnnx:
+        cand.confidence = scoreCnn1d(cand, ranges, angle_min, angle_increment);
+        break;
+      case ClassifierMethod::kNaiveCluster:
+        cand.confidence =
+          (cand.width >= config_.min_leg_width && cand.width <= config_.max_leg_width) ? 0.65 : 0.0;
+        break;
+    }
+
+    cand.is_leg = (cand.confidence >= config_.min_leg_confidence);
+    if (debug_clusters) {
+      debug_clusters->push_back(cand);
+    }
+    if (cand.is_leg) {
+      leg_candidates.push_back(std::move(cand));
+    }
+  }
+
+  // Stage 4: Leg Pairing
+  return pairLegCandidates(leg_candidates);
+}
+
+}  // namespace social_perception
+
