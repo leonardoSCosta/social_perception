@@ -11,7 +11,6 @@
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "diagnostic_msgs/msg/key_value.hpp"
 #include "laser_geometry/laser_geometry.hpp"
-#include "message_filters/subscriber.h"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "people_msgs/msg/position_measurement.hpp"
@@ -153,15 +152,17 @@ public:
       "/social_perception/lidar_markers", 5);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
-    // Synchronize incoming LaserScan with target_frame_ TF so laser_geometry deskews without lag
-    scan_filter_sub_ = std::make_unique<message_filters::Subscriber<sensor_msgs::msg::LaserScan>>(
-      this, scan_topic_, rmw_qos_profile_sensor_data);
+    // Synchronize incoming LaserScan with target_frame_ TF across [t_start, t_end]
+    // so laser_geometry::transformLaserScanToPointCloud never extrapolates into the future.
     tf_scan_filter_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>>(
-      *scan_filter_sub_, *tf_buffer_, target_frame_, 15,
+      *tf_buffer_, target_frame_, 15,
       this->get_node_logging_interface(), this->get_node_clock_interface(),
-      std::chrono::milliseconds(60));
+      std::chrono::milliseconds(250));
     tf_scan_filter_->registerCallback(
       std::bind(&LidarLegDetectorNode::onSynchronizedScan, this, std::placeholders::_1));
+    raw_scan_sub_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+      scan_topic_, rclcpp::SensorDataQoS(),
+      std::bind(&LidarLegDetectorNode::onRawScan, this, std::placeholders::_1));
 
     RCLCPP_INFO(
       this->get_logger(),
@@ -170,6 +171,38 @@ public:
   }
 
 private:
+  static double computeScanDuration(const sensor_msgs::msg::LaserScan & scan)
+  {
+    if (scan.ranges.size() <= 1 || !std::isfinite(scan.time_increment) ||
+        scan.time_increment <= 0.0f)
+    {
+      return 0.0;
+    }
+    return static_cast<double>(scan.ranges.size() - 1) * static_cast<double>(scan.time_increment);
+  }
+
+  void onRawScan(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
+  {
+    if (!filter_tolerance_initialized_ && scan->ranges.size() > 1) {
+      const double scan_duration = std::min(0.5, computeScanDuration(*scan));
+      if (scan_duration > 1e-4) {
+        // Real spinning LiDARs (e.g. sllidar_ros2) stamp header.stamp = t_start and publish right
+        // at t_end = t_start + scan_duration, which can arrive 3-25ms ahead of the latest 60Hz EKF
+        // TF tick. Setting tolerance = scan_duration + 15ms makes MessageFilter wait asynchronously
+        // for t_end to enter tf_buffer_ before invoking onSynchronizedScan.
+        const double tol_s = scan_duration + 0.015;
+        tf_scan_filter_->setTolerance(rclcpp::Duration::from_seconds(tol_s));
+        RCLCPP_INFO(
+          this->get_logger(),
+          "Configured TF scan filter tolerance to %.1f ms for intra-scan deskewing "
+          "(scan_duration=%.1f ms)",
+          tol_s * 1000.0, scan_duration * 1000.0);
+      }
+      filter_tolerance_initialized_ = true;
+    }
+    tf_scan_filter_->add(scan);
+  }
+
   bool lookupMapFromTarget(
     const std::string & map_frame,
     const rclcpp::Time & stamp,
@@ -181,7 +214,7 @@ private:
     }
     try {
       geometry_msgs::msg::TransformStamped tf_msg;
-      if (tf_buffer_->canTransform(map_frame, target_frame_, stamp, tf2::durationFromSec(0.02))) {
+      if (tf_buffer_->canTransform(map_frame, target_frame_, stamp)) {
         tf_msg = tf_buffer_->lookupTransform(map_frame, target_frame_, stamp);
       } else {
         // map -> odom is piecewise slowly updated by AMCL; fallback to latest map -> odom is safe
@@ -206,21 +239,63 @@ private:
   {
     const auto t0 = std::chrono::steady_clock::now();
     const rclcpp::Time scan_stamp(scan->header.stamp);
+    const double scan_duration = computeScanDuration(*scan);
+    const rclcpp::Time end_stamp = scan_stamp + rclcpp::Duration::from_seconds(scan_duration);
     const auto & cfg = pipeline_.getConfig();
 
     // 1. Native ROS 2 Humble intra-scan deskewing & exact timestamp projection via laser_geometry
     sensor_msgs::msg::PointCloud2 deskewed_cloud;
     Eigen::Vector2d sensor_origin_target = Eigen::Vector2d::Zero();
     try {
-      const auto tf_sensor = tf_buffer_->lookupTransform(
-        target_frame_, scan->header.frame_id, scan_stamp, tf2::durationFromSec(0.05));
-      sensor_origin_target = Eigen::Vector2d(
-        tf_sensor.transform.translation.x, tf_sensor.transform.translation.y);
-
       const int channels =
         laser_geometry::channel_option::Index | laser_geometry::channel_option::Distance;
-      projector_.transformLaserScanToPointCloud(
-        target_frame_, *scan, deskewed_cloud, *tf_buffer_, cfg.max_range, channels);
+
+      const bool start_ready =
+        tf_buffer_->canTransform(target_frame_, scan->header.frame_id, scan_stamp);
+      const bool end_ready =
+        (scan_duration <= 0.0) ||
+        tf_buffer_->canTransform(target_frame_, scan->header.frame_id, end_stamp);
+
+      if (start_ready && end_ready) {
+        const auto tf_sensor =
+          tf_buffer_->lookupTransform(target_frame_, scan->header.frame_id, scan_stamp);
+        sensor_origin_target = Eigen::Vector2d(
+          tf_sensor.transform.translation.x, tf_sensor.transform.translation.y);
+        projector_.transformLaserScanToPointCloud(
+          target_frame_, *scan, deskewed_cloud, *tf_buffer_, cfg.max_range, channels);
+      } else {
+        // Safety fallback if a momentary motor RPM spike exceeded the filter tolerance margin:
+        // anchor the end of the scan to the latest TF in buffer so deskewing still runs cleanly.
+        const auto tf_latest =
+          tf_buffer_->lookupTransform(target_frame_, scan->header.frame_id, tf2::TimePointZero);
+        const rclcpp::Time latest_stamp(tf_latest.header.stamp);
+        sensor_msgs::msg::LaserScan adjusted_scan = *scan;
+
+        if (scan_duration > 0.0 && latest_stamp.nanoseconds() > 0) {
+          const rclcpp::Time shifted_start =
+            latest_stamp - rclcpp::Duration::from_seconds(scan_duration);
+          if (tf_buffer_->canTransform(target_frame_, scan->header.frame_id, shifted_start)) {
+            adjusted_scan.header.stamp = static_cast<builtin_interfaces::msg::Time>(shifted_start);
+            const auto tf_sensor =
+              tf_buffer_->lookupTransform(target_frame_, scan->header.frame_id, shifted_start);
+            sensor_origin_target = Eigen::Vector2d(
+              tf_sensor.transform.translation.x, tf_sensor.transform.translation.y);
+          } else {
+            adjusted_scan.header.stamp = tf_latest.header.stamp;
+            adjusted_scan.time_increment = 0.0f;
+            sensor_origin_target = Eigen::Vector2d(
+              tf_latest.transform.translation.x, tf_latest.transform.translation.y);
+          }
+        } else {
+          adjusted_scan.header.stamp = tf_latest.header.stamp;
+          adjusted_scan.time_increment = 0.0f;
+          sensor_origin_target = Eigen::Vector2d(
+            tf_latest.transform.translation.x, tf_latest.transform.translation.y);
+        }
+
+        projector_.transformLaserScanToPointCloud(
+          target_frame_, adjusted_scan, deskewed_cloud, *tf_buffer_, cfg.max_range, channels);
+      }
     } catch (const tf2::TransformException & ex) {
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 3000,
@@ -429,7 +504,8 @@ private:
   nav_msgs::msg::OccupancyGrid::SharedPtr static_map_;
   nav_msgs::msg::OccupancyGrid::SharedPtr keepout_map_;
 
-  std::unique_ptr<message_filters::Subscriber<sensor_msgs::msg::LaserScan>> scan_filter_sub_;
+  bool filter_tolerance_initialized_ = false;
+  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr raw_scan_sub_;
   std::unique_ptr<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>> tf_scan_filter_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;

@@ -249,7 +249,7 @@ private:
       if (mframe != target_frame_) {
         try {
           geometry_msgs::msg::TransformStamped tf_msg;
-          if (tf_buffer_->canTransform(mframe, target_frame_, stamp, tf2::durationFromSec(0.02))) {
+          if (tf_buffer_->canTransform(mframe, target_frame_, stamp)) {
             tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, stamp);
           } else {
             tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, tf2::TimePointZero);
@@ -284,11 +284,16 @@ private:
     if (scan->header.frame_id != target_frame_) {
       try {
         const rclcpp::Time scan_stamp(scan->header.stamp);
-        const auto tf_msg = (scan_stamp.nanoseconds() > 0)
-          ? tf_buffer_->lookupTransform(
-              scan->header.frame_id, target_frame_, scan_stamp, tf2::durationFromSec(0.06))
-          : tf_buffer_->lookupTransform(
-              scan->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.05));
+        geometry_msgs::msg::TransformStamped tf_msg;
+        if (scan_stamp.nanoseconds() > 0 &&
+            tf_buffer_->canTransform(
+              scan->header.frame_id, target_frame_, scan_stamp, tf2::durationFromSec(0.03)))
+        {
+          tf_msg = tf_buffer_->lookupTransform(scan->header.frame_id, target_frame_, scan_stamp);
+        } else {
+          tf_msg = tf_buffer_->lookupTransform(
+            scan->header.frame_id, target_frame_, tf2::TimePointZero, tf2::durationFromSec(0.03));
+        }
         const double yaw = tf2::getYaw(tf_msg.transform.rotation);
         target_to_sensor.translate(Eigen::Vector2d(
           tf_msg.transform.translation.x, tf_msg.transform.translation.y));
