@@ -102,76 +102,117 @@ Para eliminar essa distorção sem causar extrapolação futura no TF (dado que 
 > **Decisão arquitetural crítica**: A segmentação geométrica e a extração de paredes ocorrem **sobre o scan completo antes da filtragem pelo mapa estático `/map`**. Filtrar pontos do mapa antes da segmentação fatiaria paredes ligeiramente desalinhadas com o SLAM em pequenos fragmentos de $8\text{–}15\text{ cm}$ nas bordas da máscara de inflação — fragmentos geometricamente idênticos a canelas humanas.
 
 1. **Critério Adaptativo de Salto (Dietmayer et al., 2001)**: Dois pontos válidos consecutivos $\mathbf{p}_{i-1}, \mathbf{p}_i$ (com separação de índice $\Delta\text{idx} \le 2$, impedindo a fusão acidental de duas canelas separadas por feixes `inf`) pertencem ao mesmo segmento inicial se:
-   $$\|\mathbf{p}_i - \mathbf{p}_{i-1}\|_2 \le c_0 + c_1 \min(r_i, r_{i-1})$$
+
+$$\|\mathbf{p}_i - \mathbf{p}_{i-1}\|_2 \le c_0 + c_1 \min(r_i, r_{i-1})$$
+
    onde $c_0$ (`jump_dist_c0`) representa a tolerância espacial basal e $c_1$ (`jump_dist_c1`) compensa o espaçamento linear crescente entre feixes em alcances elevados.
-2. **Divisão Poligonal Recursiva IEPF (*Iterative End-Point Fit*)**: Para cada segmento com pontos $\{\mathbf{p}_a, \dots, \mathbf{p}_b\}$, traça-se a corda entre $\mathbf{p}_a$ e $\mathbf{p}_b$ e calcula-se o ponto interno de maior distância perpendicular $d_\perp(\mathbf{p}_{k^*})$:
-   $$d_\perp(\mathbf{p}_k) = \frac{|(\mathbf{p}_b - \mathbf{p}_a) \times (\mathbf{p}_k - \mathbf{p}_a)|}{\|\mathbf{p}_b - \mathbf{p}_a\|_2}$$
-   Se $d_\perp(\mathbf{p}_{k^*}) > \varepsilon_{\text{IEPF}}$ (`iepf_split_threshold`), o segmento é recursivamente bipartido em $k^*$, separando pernas próximas a paredes ou quinas estruturais.
+
+2. **Divisão Poligonal Recursiva IEPF (*Iterative End-Point Fit*)**: Para cada segmento com pontos $`\{\mathbf{p}_a, \dots, \mathbf{p}_b\}`$, traça-se a corda entre $\mathbf{p}_a$ e $\mathbf{p}_b$ e calcula-se o ponto interno de maior distância perpendicular $`d_\perp(\mathbf{p}_{k^*})`$:
+
+$$d_\perp(\mathbf{p}_k) = \frac{|(\mathbf{p}_b - \mathbf{p}_a) \times (\mathbf{p}_k - \mathbf{p}_a)|}{\|\mathbf{p}_b - \mathbf{p}_a\|_2}$$
+
+   Se $`d_\perp(\mathbf{p}_{k^*}) > \varepsilon_{\text{IEPF}}`$ (`iepf_split_threshold`), o segmento é recursivamente bipartido em $k^*$, separando pernas próximas a paredes ou quinas estruturais.
+
 3. **Rejeição de Paredes e Tocos de Quinas em "L" (*L-Corner Stub Rejection*)**:
-   - Subsegmentos com comprimento de corda $L = \|\mathbf{p}_b - \mathbf{p}_a\|_2 \ge L_{\text{wall}}$ (`wall_line_min_length`) e erro quadrático médio ortogonal $\text{RMSE}_{\text{line}} \le \varepsilon_{\text{wall}}$ (`wall_line_max_residual`) são rotulados como **paredes planas** e descartados.
-   - Quando `reject_wall_corner_stubs = true`, qualquer subsegmento curto cuja extremidade seja adjacente em índice angular ($|\Delta\text{idx}| \le M_{\text{idx}}$) e distância espacial ($\le d_{\text{corner}}$) à ponta de uma parede recém-rejeitada é também descartado como **aba/quina estrutural** (ex.: laterais curtas de estantes e pilares).
+   - Subsegmentos com comprimento de corda $`L = \|\mathbf{p}_b - \mathbf{p}_a\|_2 \ge L_{\text{wall}}`$ (`wall_line_min_length`) e erro quadrático médio ortogonal $`\text{RMSE}_{\text{line}} \le \varepsilon_{\text{wall}}`$ (`wall_line_max_residual`) são rotulados como **paredes planas** e descartados.
+   - Quando `reject_wall_corner_stubs = true`, qualquer subsegmento curto cuja extremidade seja adjacente em índice angular ($`|\Delta\text{idx}| \le M_{\text{idx}}`$) e distância espacial ($`\le d_{\text{corner}}`$) à ponta de uma parede recém-rejeitada é também descartado como **aba/quina estrutural** (ex.: laterais curtas de estantes e pilares).
 4. **Filtro Pós-Segmentação por Mapa Estático**: Após a análise estrutural, descarta-se qualquer cluster remanescente onde mais de $35\%$ dos pontos (ou o centroide) caiam dentro de um raio `map_inflation_radius` de células ocupadas em `/map` ($\ge 50$) ou `/keepout_filter_mask` ($\ge 1$).
 
 #### C. Ajuste Algébrico de Círculo de Taubin (SVD) e Classificação
-Para cada cluster sobrevivente $\{\mathbf{p}_k\}_{k=1}^m$ ($m \ge 3$), translada-se para coordenadas centradas na média $\mathbf{u}_k = \mathbf{p}_k - \bar{\mathbf{p}}$, $z_k = u_{x,k}^2 + u_{y,k}^2$, $\bar{z} = \frac{1}{m}\sum_{k=1}^m z_k$. O método algébrico de **Taubin (1991)** minimiza a distância algébrica normalizada pelo gradiente construindo a matriz $M \in \mathbb{R}^{m \times 3}$ com linhas $[z_k - \bar{z},\; u_{x,k},\; u_{y,k}]$ via decomposição em valores singulares (**SVD**), evitando inversões mal-condicionadas quando os pontos são quase colineares:
-- Se $|A| \le 10^{-7}$ no vetor singular mínimo $[A, B, C]^T$, o contorno degenera para reta sem causar divisão por zero.
-- Caso contrário, o centro e o raio estimados no referencial original são:
-  $$\mathbf{c} = \bar{\mathbf{p}} - \frac{1}{2A}\begin{bmatrix} B \\ C \end{bmatrix}, \qquad R = \sqrt{\frac{B^2 + C^2}{4A^2} + \bar{z}}$$
-  com erro radial $\text{RMSE}_{\text{circ}} = \sqrt{\frac{1}{m}\sum_{k=1}^m (\|\mathbf{p}_k - \mathbf{c}\|_2 - R)^2}$.
 
-O classificador `geometric_taubin` avalia largura de corda $W \in [W_{\min}, W_{\max}]$, raio $R \in [R_{\min}, R_{\max}]$, $\text{RMSE}_{\text{circ}} \le \varepsilon_{\text{circ}}$ e razão de aspecto na base PCA do cluster, atribuindo uma confiança contínua $c \in [0, 1]$ ponderada pela proximidade ao raio antropométrico nominal de uma canela ($R_{\text{nom}} \approx 0.065\text{ m}$). Opcionalmente, `classifier_method: "cnn_1d_onnx"` reamostra uma janela polar centrada de tamanho fixo (`cnn_window_size: 48`) normalizada pelo alcance central (estilo *DROW*, Beyer et al., 2017) e executa inferência ONNX em CPU com *fallback* automático para Taubin.
+Para cada cluster sobrevivente $`\{\mathbf{p}_k\}_{k=1}^m`$ ($`m \ge 3`$), translada-se para coordenadas centradas na média $`\mathbf{u}_k = \mathbf{p}_k - \bar{\mathbf{p}}`$, $`z_k = u_{x,k}^2 + u_{y,k}^2`$, $`\bar{z} = \frac{1}{m}\sum_{k=1}^m z_k`$. O método algébrico de **Taubin (1991)** minimiza a distância algébrica normalizada pelo gradiente construindo a matriz $`M \in \mathbb{R}^{m \times 3}`$ com linhas $`[z_k - \bar{z},\; u_{x,k},\; u_{y,k}]`$ via decomposição em valores singulares (**SVD**), evitando inversões mal-condicionadas quando os pontos são quase colineares:
+
+- Se $`|A| \le 10^{-7}`$ no vetor singular mínimo $[A, B, C]^T$, o contorno degenera para reta sem causar divisão por zero.
+- Caso contrário, o centro e o raio estimados no referencial original são:
+
+  $$\mathbf{c} = \bar{\mathbf{p}} - \frac{1}{2A}\begin{bmatrix} B \\ C \end{bmatrix}, \qquad R = \sqrt{\frac{B^2 + C^2}{4A^2} + \bar{z}}$$
+
+  com erro radial $`\text{RMSE}_{\text{circ}} = \sqrt{\frac{1}{m}\sum_{k=1}^m (\|\mathbf{p}_k - \mathbf{c}\|_2 - R)^2}`$.
+
+O classificador `geometric_taubin` avalia largura de corda $`W \in [W_{\min}, W_{\max}]`$, raio $`R \in [R_{\min}, R_{\max}]`$, $`\text{RMSE}_{\text{circ}} \le \varepsilon_{\text{circ}}`$ e razão de aspecto na base PCA do cluster, atribuindo uma confiança contínua $`c \in [0, 1]`$ ponderada pela proximidade ao raio antropométrico nominal de uma canela ($`R_{\text{nom}} \approx 0.065\text{ m}`$). Opcionalmente, `classifier_method: "cnn_1d_onnx"` reamostra uma janela polar centrada de tamanho fixo (`cnn_window_size: 48`) normalizada pelo alcance central (estilo *DROW*, Beyer et al., 2017) e executa inferência ONNX em CPU com *fallback* automático para Taubin.
 
 #### D. Pareamento Antropométrico de Pernas e Covariância Anisotrópica de Ego-Motion
-1. **Pareamento Guloso Ótimo**: Todos os pares de candidatos $(i, j)$ com distância centro-a-centro $d_{ij} \in [d_{\text{pair,min}}, d_{\text{pair,max}}]$ são ordenados por escore de compatibilidade (favorecendo a separação bipedal típica $\approx 0.26\text{ m}$ e altas confianças individuais). Pares formados emitem uma única medição no ponto médio $\mathbf{p}_{\text{pair}} = \frac{1}{2}(\mathbf{p}_i + \mathbf{p}_j)$ com desvio-padrão reduzido $\sigma_{\text{pair}}$ (`paired_pos_std`); pernas sem par (comuns sob auto-oclusão perfilada) são emitidas individualmente com $\sigma_{\text{single}} > \sigma_{\text{pair}}$ (`unpaired_pos_std`) quando `emit_unpaired_legs = true`.
-2. **Inflação Anisotrópica Induzida por Ego-Motion**: Pequenos resíduos de sincronismo $\tau_{\text{sync}}$ (`ego_motion_sync_tolerance_s`) entre o relógio serial do LiDAR e a odometria produzem incerteza predominantemente **tangencial** proporcional a $r \cdot |\omega_{\text{robô}}|$. Sendo $\theta_{\text{beam}} = \operatorname{atan2}(p_y - o_y, p_x - o_x)$ o azimute da detecção a partir da origem instantânea $\mathbf{o}$ do sensor e $R(\theta_{\text{beam}})$ a matriz de rotação 2D:
-   $$\sigma_r^2 = \sigma_0^2 + (0.012\,r)^2 + (v_{\text{robô}}\,\tau_{\text{sync}})^2, \qquad \sigma_t^2 = \sigma_0^2 + (0.015\,r)^2 + (r\,|\omega_{\text{robô}}|\,\tau_{\text{sync}})^2$$
-   $$\Sigma_{\text{LiDAR}} = R(\theta_{\text{beam}}) \begin{bmatrix} \sigma_r^2 & 0 \\ 0 & \sigma_t^2 \end{bmatrix} R(\theta_{\text{beam}})^T$$
-   garantida estritamente simétrica positiva-definida (SPD) com autovalores limitados em $[10^{-4}, 4.0]\text{ m}^2$.
+
+1. **Pareamento Guloso Ótimo**: Todos os pares de candidatos $(i, j)$ com distância centro-a-centro $d_{ij} \in [d_{\text{pair,min}}, d_{\text{pair,max}}]$ são ordenados por escore de compatibilidade (favorecendo a separação bipedal típica $`\approx 0.26\text{ m}`$ e altas confianças individuais). Pares formados emitem uma única medição no ponto médio $`\mathbf{p}_{\text{pair}} = \frac{1}{2}(\mathbf{p}_i + \mathbf{p}_j)`$ com desvio-padrão reduzido $`\sigma_{\text{pair}}`$ (`paired_pos_std`); pernas sem par (comuns sob auto-oclusão perfilada) são emitidas individualmente com $`\sigma_{\text{single}} > \sigma_{\text{pair}}`$ (`unpaired_pos_std`) quando `emit_unpaired_legs = true`.
+
+2. **Inflação Anisotrópica Induzida por Ego-Motion**: Pequenos resíduos de sincronismo $\tau_{\text{sync}}$ (`ego_motion_sync_tolerance_s`) entre o relógio serial do LiDAR e a odometria produzem incerteza predominantemente **tangencial** proporcional a $r \cdot |\omega_{\text{robô}}|$. Sendo $`\theta_{\text{beam}} = \text{atan2}(p_y - o_y, p_x - o_x)`$ o azimute da detecção a partir da origem instantânea $\mathbf{o}$ do sensor e $`R(\theta_{\text{beam}})`$ a matriz de rotação 2D:
+
+$$\sigma_r^2 = \sigma_0^2 + (0.012\,r)^2 + (v_{\text{robô}}\,\tau_{\text{sync}})^2, \qquad \sigma_t^2 = \sigma_0^2 + (0.015\,r)^2 + (r\,|\omega_{\text{robô}}|\,\tau_{\text{sync}})^2$$
+
+$$\Sigma_{\text{LiDAR}} = R(\theta_{\text{beam}}) \begin{bmatrix} \sigma_r^2 & 0 \\
+0 & \sigma_t^2 \end{bmatrix} R(\theta_{\text{beam}})^T$$
+
+garantida estritamente simétrica positiva-definida (SPD) com autovalores limitados em $`[10^{-4}, 4.0]\text{ m}^2`$.
 
 ---
 
 ### 2.2 `body_detector_2d_node` — Detecção Visual 2D em CPU e Projeção Raio–Solo
 
 #### A. Pré-Processamento Letterbox, Decodificação YOLOv8n/v5n e Persistência REP-155
+
 Para atingir inferência $\le 30\text{ ms}$ em CPU sem GPU dedicada:
+
 1. A imagem BGR original $(W_{\text{img}} \times H_{\text{img}})$ é redimensionada isotropicamente (*letterbox*) por escala $s = \min(W_{\text{net}}/W_{\text{img}}, H_{\text{net}}/H_{\text{img}})$ com preenchimento cinza $(114, 114, 114)$ até $320\times 320$, preservando a razão de aspecto humana sem distorção.
+
 2. O decodificador suporta nativamente tanto o tensor transposto do **YOLOv8** ($[1, 84, N]$, sem *objectness* explícita) quanto o layout clássico do **YOLOv5** ($[1, N, 85]$), extraindo caixas da classe `person` (`id = 0`) acima de `conf_threshold` e aplicando *Non-Maximum Suppression* (`nms_threshold`).
+
 3. Um rastreador leve 2D por *Intersection-over-Union* (`iou_match_threshold`) mantém identificadores alfanuméricos persistentes de 5 caracteres (`b0001`, `b0002`, ...) em conformidade com a **REP-155**, publicando `/humans/bodies/tracked` e `/humans/bodies/<id>/roi`.
 
 #### B. Localização 3D Monocular: Interseção Raio–Solo vs Fallback Antropométrico
-Seja $K = \begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix}$ a matriz intrínseca e $T_{\text{odom} \leftarrow \text{opt}} = (R_{\text{opt}}, \mathbf{t}_{\text{opt}})$ a pose extrínseca da câmera montada a $h_{\text{cam}} \approx 1.50\text{ m}$. O ponto central inferior da *bounding box* $(u_{\text{foot}}, v_{\text{foot}}) = (x + w/2,\; y + h)$ define o raio diretor unitário no referencial de destino:
+
+Seja $`K = \begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix}`$ a matriz intrínseca e $`T_{\text{odom} \leftarrow \text{opt}} = (R_{\text{opt}}, \mathbf{t}_{\text{opt}})`$ a pose extrínseca da câmera montada a $`h_{\text{cam}} \approx 1.50\text{ m}`$. O ponto central inferior da *bounding box* $`(u_{\text{foot}}, v_{\text{foot}}) = (x + w/2,\; y + h)`$ define o raio diretor unitário no referencial de destino:
+
 $$\mathbf{d}_{\text{opt}} = \text{normalize}\!\left(\left[\frac{u_{\text{foot}} - c_x}{f_x},\; \frac{v_{\text{foot}} - c_y}{f_y},\; 1\right]^T\right), \qquad \mathbf{d}_{\text{odom}} = R_{\text{opt}}\,\mathbf{d}_{\text{opt}}$$
 
 - **Modo Primário (`[GROUND]` — pés visíveis na imagem, $v_{\text{foot}} < H_{\text{img}} - m_{\text{borda}}$)**: quando o raio aponta para baixo ($d_{\text{odom}, z} < -10^{-4}$) a partir de $t_{\text{opt}, z} > z_{\text{ground}}$, a interseção exata com o plano do piso $z = z_{\text{ground}}$ ocorre em:
-  $$\lambda = \frac{z_{\text{ground}} - t_{\text{opt}, z}}{d_{\text{odom}, z}} > 0 \implies \mathbf{p}_{\text{ground}} = \mathbf{t}_{\text{opt}} + \lambda\,\mathbf{d}_{\text{odom}}$$
+
+$$\lambda = \frac{z_{\text{ground}} - t_{\text{opt}, z}}{d_{\text{odom}, z}} > 0 \implies \mathbf{p}_{\text{ground}} = \mathbf{t}_{\text{opt}} + \lambda\,\mathbf{d}_{\text{odom}}$$
+
 - **Modo de Fallback (`[PINHOLE-H]` — pedestre próximo com pés cortados na borda inferior, $v_{\text{foot}} \ge H_{\text{img}} - m_{\text{borda}}$)**: a interseção raio-solo subestimaria a distância caso os tornozelos estivessem fora do quadro; portanto, estima-se o alcance horizontal pela altura aparente $h_{\text{px}}$ usando a estatura nominal $H_{\text{nom}}$ (`nominal_person_height_m = 1.68`):
-  $$r_{\text{est}} = \frac{f_y \, H_{\text{nom}}}{h_{\text{px}}}, \qquad \beta = \operatorname{atan2}(d_{\text{ray}, y}, d_{\text{ray}, x})$$
+
+$$r_{\text{est}} = \frac{f_y \, H_{\text{nom}}}{h_{\text{px}}}, \qquad \beta = \text{atan2}(d_{\text{ray}, y}, d_{\text{ray}, x})$$
 
 ---
 
 ### 2.3 `pedestrian_tracker_node` — SR-EKF, MHT de Murty, Oclusão e F-Formations
 
 #### A. Modelo Dinâmico e Filtro de Kalman Estendido em Raiz Quadrada (SR-EKF)
-Cada pedestre possui vetor de estado planar $\mathbf{x}_k = [p_x, p_y, v_x, v_y]^T$ em `odom`. Para um intervalo $\Delta t > 0$ e fator de amortecimento $\gamma \in (0, 1]$ ($\gamma = 1$ quando visível; $\gamma = \text{occluded\_velocity\_damping}$ quando ocluído):
-$$\mathbf{x}_{k|k-1} = F(\Delta t)\,\mathbf{x}_{k-1|k-1}, \qquad F(\Delta t) = \begin{bmatrix} 1 & 0 & \Delta t & 0 \\ 0 & 1 & 0 & \Delta t \\ 0 & 0 & \gamma & 0 \\ 0 & 0 & 0 & \gamma \end{bmatrix}$$
-Sob ruído branco de aceleração contínua de variância $\sigma_a^2$ (`accel_noise_std`), cada eixo espacial $(p, v)$ recebe o bloco de covariância de processo:
-$$Q_{\text{eixo}}(\Delta t) = \sigma_a^2 \begin{bmatrix} \frac{1}{4}\Delta t^4 & \frac{1}{2}\Delta t^3 \\ \frac{1}{2}\Delta t^3 & \Delta t^2 \end{bmatrix} + \operatorname{diag}(10^{-6}, 10^{-5})$$
 
-Em vez de propagar $P_k = F P_{k-1} F^T + Q$ (sujeita à perda de simetria e autovalores negativos por cancelamento catastrófico em ponto flutuante), utiliza-se o **SR-EKF** baseado na biblioteca `mherb/kalman`, propagando diretamente o fator triangular inferior de Cholesky $S_k$ tal que $P_k = S_k S_k^T$, complementado por *clamping* espectral (`ensureBoundedSPD4x4`).
+Cada pedestre possui vetor de estado planar $`\mathbf{x}_k = [p_x, p_y, v_x, v_y]^T`$ em `odom`. Para um intervalo $`\Delta t > 0`$ e fator de amortecimento $`\gamma \in (0, 1]`$ ($`\gamma = 1`$ quando visível; $`\gamma = \text{occluded\_velocity\_damping}`$ quando ocluído):
+
+$$\mathbf{x}_{k|k-1} = F(\Delta t)\,\mathbf{x}_{k-1|k-1}, \qquad F(\Delta t) = \begin{bmatrix} 1 & 0 & \Delta t & 0 \\ 0 & 1 & 0 & \Delta t \\ 0 & 0 & \gamma & 0 \\ 0 & 0 & 0 & \gamma \end{bmatrix}$$
+
+Sob ruído branco de aceleração contínua de variância $\sigma_a^2$ (`accel_noise_std`), cada eixo espacial $(p, v)$ recebe o bloco de covariância de processo:
+
+$$Q_{\text{eixo}}(\Delta t) = \sigma_a^2 \begin{bmatrix} \frac{1}{4}\Delta t^4 & \frac{1}{2}\Delta t^3 \\ \frac{1}{2}\Delta t^3 & \Delta t^2 \end{bmatrix} + \text{diag}(10^{-6}, 10^{-5})$$
+
+Em vez de propagar $`P_k = F P_{k-1} F^T + Q`$ (sujeita à perda de simetria e autovalores negativos por cancelamento catastrófico em ponto flutuante), utiliza-se o **SR-EKF** baseado na biblioteca `mherb/kalman`, propagando diretamente o fator triangular inferior de Cholesky $S_k$ tal que $P_k = S_k S_k^T$, complementado por *clamping* espectral (`ensureBoundedSPD4x4`).
 
 #### B. Modelos de Observação Multi-Modais (Cartesiano + Polar Não-Linear + Validação RGB-D)
+
 1. **Atualização Cartesiana Linear (LiDAR 2D / Pessoas 3D `libhri`)**:
-   $$\mathbf{z}_{\text{cart}} = \begin{bmatrix} p_x \\ p_y \end{bmatrix} = H_{\text{cart}}\,\mathbf{x} + \mathbf{v}, \qquad H_{\text{cart}} = \begin{bmatrix} 1 & 0 & 0 & 0 \\ 0 & 1 & 0 & 0 \end{bmatrix}$$
+
+   $$\mathbf{z}_{\text{cart}} = \begin{bmatrix} p_x \\
+   p_y \end{bmatrix} = H_{\text{cart}}\,\mathbf{x} + \mathbf{v}, \qquad H_{\text{cart}} = \begin{bmatrix} 1 & 0 & 0 & 0 \\
+   0 & 1 & 0 & 0 \end{bmatrix}$$
+
    Antes da fusão, se `enable_rgbd_validation = true` e o candidato estiver dentro do frustum frontal da RealSense ($z \le 2.5\text{ m}$), projeta-se $(p_x, p_y, 0.30\text{ m})$ na imagem de profundidade alinhada 2D e extrai-se a **mediana de uma janela $9\times 9$ pixels** ($O(1)$, zero processamento de nuvem 3D): se $|d_{\text{mediana}} - d_{\text{esperado}}| \le 0.35\text{ m}$, a confiança do candidato é reforçada e $\Sigma_{\text{LiDAR}}$ reduzida em $25\%$; se a câmera enxergar espaço vazio muito além do candidato ($d_{\text{mediana}} > d_{\text{esperado}} + 0.55\text{ m}$), a confiança é atenuada (suprimindo reflexos espúrios rente ao piso).
 2. **Atualização Polar Não-Linear (Corpos/Faces 2D projetados da câmera de $1.50\text{ m}$)**:
-   Uma câmera monocular possui altíssima precisão angular ($\sigma_\beta \approx 0.035\text{ rad} \approx 2^\circ$), porém maior incerteza radial ($\sigma_r \approx 0.35\text{ m}$). Modelar a medição diretamente em coordenadas polares relativas à posição instantânea $\mathbf{c}_{\text{cam}} = [c_x, c_y]^T$ da câmera evita distorcer a estimativa radial do LiDAR enquanto trava o azimute e confirma visualmente a identidade humana:
-   $$h_{\text{polar}}(\mathbf{x}) = \begin{bmatrix} \operatorname{atan2}(\Delta y, \Delta x) \\ \sqrt{\Delta x^2 + \Delta y^2} \end{bmatrix}, \qquad H_{\text{polar}} = \frac{\partial h_{\text{polar}}}{\partial \mathbf{x}} = \begin{bmatrix} -\frac{\Delta y}{r^2} & \frac{\Delta x}{r^2} & 0 & 0 \\ \frac{\Delta x}{r} & \frac{\Delta y}{r} & 0 & 0 \end{bmatrix}$$
-   com proteção explícita $r = \max(10^{-2}\text{ m}, \sqrt{\Delta x^2 + \Delta y^2})$ contra singularidades na origem e resíduo angular normalizado em $[-\pi, \pi]$ via `shortestAngularDistance`.
+   Uma câmera monocular possui altíssima precisão angular ($`\sigma_\beta \approx 0.035\text{ rad} \approx 2^\circ`$), porém maior incerteza radial ($`\sigma_r \approx 0.35\text{ m}`$). Modelar a medição diretamente em coordenadas polares relativas à posição instantânea $`\mathbf{c}_{\text{cam}} = [c_x, c_y]^T`$ da câmera evita distorcer a estimativa radial do LiDAR enquanto trava o azimute e confirma visualmente a identidade humana:
+
+$$h_{\text{polar}}(\mathbf{x}) = \begin{bmatrix} \text{atan2}(\Delta y, \Delta x) \\
+\sqrt{\Delta x^2 + \Delta y^2} \end{bmatrix}, \qquad H_{\text{polar}} = \frac{\partial h_{\text{polar}}}{\partial \mathbf{x}} = \begin{bmatrix} -\frac{\Delta y}{r^2} & \frac{\Delta x}{r^2} & 0 & 0 \\
+\frac{\Delta x}{r} & \frac{\Delta y}{r} & 0 & 0 \end{bmatrix}$$
+
+com proteção explícita $`r = \max(10^{-2}\text{ m}, \sqrt{\Delta x^2 + \Delta y^2})`$ contra singularidades na origem e resíduo angular normalizado em $`[-\pi, \pi]`$ via `shortestAngularDistance`.
 
 #### C. Gating $\chi^2$, Algoritmo Húngaro e MHT pelas $K$-Melhores Hipóteses de Murty
-Dada a inovação $\boldsymbol{\nu}_{ij} = \mathbf{z}_j - \hat{\mathbf{z}}_i$ e covariância de inovação $S_{ij} = H P_{i|i-1} H^T + R_j$, calcula-se a distância quadrática de Mahalanobis via decomposição LLT segura:
+
+Dada a inovação $`\boldsymbol{\nu}_{ij} = \mathbf{z}_j - \hat{\mathbf{z}}_i`$ e covariância de inovação $`S_{ij} = H P_{i|i-1} H^T + R_j`$, calcula-se a distância quadrática de Mahalanobis via decomposição LLT segura:
+
 $$d_M^2(i, j) = \boldsymbol{\nu}_{ij}^T \, S_{ij}^{-1} \, \boldsymbol{\nu}_{ij} \le \gamma_{\chi^2}$$
-onde $\gamma_{\chi^2} = 9.2103$ corresponde ao quantil de $99\%$ da distribuição $\chi^2$ com $2$ graus de liberdade. O custo negativo de log-verossimilhança é $C_{ij} = \frac{1}{2}\big(d_M^2(i, j) + \ln\det(2\pi S_{ij})\big)$, competindo com um custo explícito de não-atribuição (*dummy/clutter*).
+
+onde $`\gamma_{\chi^2} = 9.2103`$ corresponde ao quantil de $`99\%`$ da distribuição $\chi^2$ com $2$ graus de liberdade. O custo negativo de log-verossimilhança é $`C_{ij} = \frac{1}{2}\big(d_M^2(i, j) + \ln\det(2\pi S_{ij})\big)`$, competindo com um custo explícito de não-atribuição (*dummy/clutter*).
 
 - No modo `gnn`, resolve-se a atribuição global ótima única pelo algoritmo **Húngaro (Kuhn–Munkres)** em $O(N^3)$.
 - No modo `mht` (padrão), para cada mundo de hipótese ativo na árvore, o particionador de **Murty (1968)** gera as $K$ melhores atribuições conjuntas sem repetição expandindo restrições de inclusão/exclusão sobre o resolvedor Húngaro. Os mundos filhos têm seus pesos log-posteriori acumulados, normalizados em *log-sum-exp* e podados aos `max_global_hypotheses` melhores (*N-scan pruning*), evitando troca de IDs (*ID-switch*) quando dois pedestres se cruzam em "X".
@@ -191,16 +232,22 @@ stateDiagram-v2
 
 1. **Bloqueio de Obstáculos Estáticos Não Mapeados sem Perder Pedestres Parados**:
    - Pistas suportadas por visão (`body_detector_2d_node` ou `libhri`) confirmam com `hits_to_confirm = 3` mesmo que a pessoa esteja completamente imóvel desde o primeiro instante.
-   - Pistas vistas **apenas pelo LiDAR** exigem `lidar_only_hits_to_confirm = 5`, velocidade filtrada $\ge v_{\min}$, coerência direcional $|\angle(\mathbf{v}, \Delta\mathbf{p})| \le \theta_{\max}$ e deslocamento líquido mínimo adaptativo ao giro do robô:
-     $$\|\mathbf{p}_k - \mathbf{p}_{\text{birth}}\|_2 \ge d_{\min} + k_\omega |\omega_{\text{robô}}|$$
-     Isso impede que pés de cadeiras/mesas não constantes no `/map` virem falsos pedestres quando o robô gira, enquanto garante que **qualquer pedestre já confirmado permaneça rastreado indefinidamente se decidir parar para conversar**.
+   - Pistas vistas **apenas pelo LiDAR** exigem `lidar_only_hits_to_confirm = 5`, velocidade filtrada $`\ge v_{\min}`$, coerência direcional $`|\angle(\mathbf{v}, \Delta\mathbf{p})| \le \theta_{\max}`$ e deslocamento líquido mínimo adaptativo ao giro do robô:
+
+$$\|\mathbf{p}_k - \mathbf{p}_{\text{birth}}\|_2 \ge d_{\min} + k_\omega |\omega_{\text{robô}}|$$
+
+   - Isso impede que pés de cadeiras/mesas não constantes no `/map` virem falsos pedestres quando o robô gira, enquanto garante que **qualquer pedestre já confirmado permaneça rastreado indefinidamente se decidir parar para conversar**.
+
 2. **Modelo Polar de Oclusão $O(1)$ e Poda contra Paredes**:
-   - A cada scan, `LaserOcclusionModel` transforma a posição predita da pista para o frame do LiDAR $(r_{\text{track}}, \alpha_{\text{track}})$ e inspeciona o feixe correspondente: se existe retorno válido $r_{\text{scan}} < r_{\text{track}} - m_{\text{occ}}$ (`occlusion_margin_m`), há um objeto físico mais próximo bloqueando a linha de visada $\implies$ estado **`Occluded` (`[OCC]`)**, retendo o ID por até `max_occluded_hold_time_sec = 3.0s` com amortecimento suave de velocidade.
+   - A cada scan, `LaserOcclusionModel` transforma a posição predita da pista para o frame do LiDAR $`(r_{\text{track}}, \alpha_{\text{track}})`$ e inspeciona o feixe correspondente: se existe retorno válido $`r_{\text{scan}} < r_{\text{track}} - m_{\text{occ}}`$ (`occlusion_margin_m`), há um objeto físico mais próximo bloqueando a linha de visada $`\implies`$ estado **`Occluded` (`[OCC]`)**, retendo o ID por até `max_occluded_hold_time_sec = 3.0s` com amortecimento suave de velocidade.
    - Se a posição predita de uma pista `[OCC]` adentrar uma parede do `/map` (`static_wall_clearance_m`), ela é podada imediatamente.
 
 #### E. Detecção de Grupos Sociais (F-Formations de Kendon)
-Pistas confirmadas com baixa diferença vetorial de velocidade ($\|\mathbf{v}_i - \mathbf{v}_j\|_2 \le 0.45\text{ m/s}$), proximidade interpessoal ($\le 1.8\text{ m}$) e orientações convergentes (face-a-face / em L / lado-a-lado coerente) são agrupadas por componentes conexos. Para cada grupo $G$, estima-se o centro do **O-Space** conversacional projetando um passo à frente da orientação social de cada membro $k \in G$:
+
+Pistas confirmadas com baixa diferença vetorial de velocidade ($`\|\mathbf{v}_i - \mathbf{v}_j\|_2 \le 0.45\text{ m/s}`$), proximidade interpessoal ($`\le 1.8\text{ m}`$) e orientações convergentes (face-a-face / em L / lado-a-lado coerente) são agrupadas por componentes conexos. Para cada grupo $G$, estima-se o centro do **O-Space** conversacional projetando um passo à frente da orientação social de cada membro $`k \in G`$:
+
 $$\mathbf{c}_{\text{O-Space}} = \frac{1}{|G|} \sum_{k \in G} \left(\mathbf{p}_k + d_{\text{stride}}\begin{bmatrix}\cos\psi_k \\ \sin\psi_k\end{bmatrix}\right)$$
+
 bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não deve cortar) e do *p-Space* (envelope dos corpos dos participantes), publicados em `/humans/groups/tracked`, `/social_perception/groups` e codificados nas `tags` de `/people` para renderização direta na `ProxemicLayer`.
 
 ---
