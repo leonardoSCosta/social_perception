@@ -125,9 +125,9 @@ Para cada cluster sobrevivente $`\{\mathbf{p}_k\}_{k=1}^m`$ ($`m \ge 3`$), trans
 - Se $`|A| \le 10^{-7}`$ no vetor singular mínimo $[A, B, C]^T$, o contorno degenera para reta sem causar divisão por zero.
 - Caso contrário, o centro e o raio estimados no referencial original são:
 
-  $$\mathbf{c} = \bar{\mathbf{p}} - \frac{1}{2A}\begin{bmatrix} B \\ C \end{bmatrix}, \qquad R = \sqrt{\frac{B^2 + C^2}{4A^2} + \bar{z}}$$
+$$\mathbf{c} = \bar{\mathbf{p}} - \frac{1}{2A}\begin{bmatrix} B \\ C \end{bmatrix}, \qquad R = \sqrt{\frac{B^2 + C^2}{4A^2} + \bar{z}}$$
 
-  com erro radial $`\text{RMSE}_{\text{circ}} = \sqrt{\frac{1}{m}\sum_{k=1}^m (\|\mathbf{p}_k - \mathbf{c}\|_2 - R)^2}`$.
+com erro radial $`\text{RMSE}_{\text{circ}} = \sqrt{\frac{1}{m}\sum_{k=1}^m (\|\mathbf{p}_k - \mathbf{c}\|_2 - R)^2}`$.
 
 O classificador `geometric_taubin` avalia largura de corda $`W \in [W_{\min}, W_{\max}]`$, raio $`R \in [R_{\min}, R_{\max}]`$, $`\text{RMSE}_{\text{circ}} \le \varepsilon_{\text{circ}}`$ e razão de aspecto na base PCA do cluster, atribuindo uma confiança contínua $`c \in [0, 1]`$ ponderada pela proximidade ao raio antropométrico nominal de uma canela ($`R_{\text{nom}} \approx 0.065\text{ m}`$). Opcionalmente, `classifier_method: "cnn_1d_onnx"` reamostra uma janela polar centrada de tamanho fixo (`cnn_window_size: 48`) normalizada pelo alcance central (estilo *DROW*, Beyer et al., 2017) e executa inferência ONNX em CPU com *fallback* automático para Taubin.
 
@@ -192,9 +192,9 @@ Em vez de propagar $`P_k = F P_{k-1} F^T + Q`$ (sujeita à perda de simetria e a
 
 1. **Atualização Cartesiana Linear (LiDAR 2D / Pessoas 3D `libhri`)**:
 
-   $$\mathbf{z}_{\text{cart}} = \begin{bmatrix} p_x \\
-   p_y \end{bmatrix} = H_{\text{cart}}\,\mathbf{x} + \mathbf{v}, \qquad H_{\text{cart}} = \begin{bmatrix} 1 & 0 & 0 & 0 \\
-   0 & 1 & 0 & 0 \end{bmatrix}$$
+$$\mathbf{z}_{\text{cart}} = \begin{bmatrix} p_x \\
+p_y \end{bmatrix} = H_{\text{cart}}\,\mathbf{x} + \mathbf{v}, \qquad H_{\text{cart}} = \begin{bmatrix} 1 & 0 & 0 & 0 \\
+0 & 1 & 0 & 0 \end{bmatrix}$$
 
    Antes da fusão, se `enable_rgbd_validation = true` e o candidato estiver dentro do frustum frontal da RealSense ($z \le 2.5\text{ m}$), projeta-se $(p_x, p_y, 0.30\text{ m})$ na imagem de profundidade alinhada 2D e extrai-se a **mediana de uma janela $9\times 9$ pixels** ($O(1)$, zero processamento de nuvem 3D): se $|d_{\text{mediana}} - d_{\text{esperado}}| \le 0.35\text{ m}$, a confiança do candidato é reforçada e $\Sigma_{\text{LiDAR}}$ reduzida em $25\%$; se a câmera enxergar espaço vazio muito além do candidato ($d_{\text{mediana}} > d_{\text{esperado}} + 0.55\text{ m}$), a confiança é atenuada (suprimindo reflexos espúrios rente ao piso).
 2. **Atualização Polar Não-Linear (Corpos/Faces 2D projetados da câmera de $1.50\text{ m}$)**:
