@@ -119,6 +119,7 @@ install(DIRECTORY config launch
 
 install(PROGRAMS
   scripts/export_models.py
+  scripts/tune_bag_runner.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

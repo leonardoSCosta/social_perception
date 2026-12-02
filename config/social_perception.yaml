@@ -10,7 +10,7 @@ lidar_leg_detector_node:
 
     # Range & Post-Segmentation Static Map Filter (applied AFTER IEPF wall rejection!)
     min_range: 0.10
-    max_range: 7.50
+    max_range: 10.0
     use_static_map_filter: true
     map_inflation_radius: 0.30
 
@@ -30,7 +30,7 @@ lidar_leg_detector_node:
 
     # Configurable Classifier: "geometric_taubin" | "cnn_1d_onnx" (upo_laser_people_detector style) | "naive_cluster"
     classifier_method: "geometric_taubin"
-    min_leg_width: 0.035
+    min_leg_width: 0.075
     max_leg_width: 0.25
     min_circle_radius: 0.025
     max_circle_radius: 0.18
@@ -45,7 +45,7 @@ lidar_leg_detector_node:
 
     # Leg Pairing & Anisotropic Ego-Motion Covariance
     enable_leg_pairing: true
-    min_leg_pair_dist: 0.08
+    min_leg_pair_dist: 0.12
     max_leg_pair_dist: 0.50
     emit_unpaired_legs: true
     paired_pos_std: 0.06
@@ -60,9 +60,11 @@ body_detector_2d_node:
     ground_frame: "base_footprint"
     target_fps: 10.0
     publish_body_tf: true
+    publish_debug_image: true
+    publish_debug_markers: true
 
     # OpenCV DNN CPU inference (export yolov8n.onnx with scripts/export_models.py)
-    onnx_model_path: "/home/leonardo/Repositorios/social_interaction_ws/src/phd/social_perception/scripts/yolov8n.onnx"
+    onnx_model_path: "/home/leonardo/Repositorios/social_interaction_ws/docs/yolov8n.onnx"
     input_width: 320
     input_height: 320
     conf_threshold: 0.40

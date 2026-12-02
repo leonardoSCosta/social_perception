@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,17 +16,20 @@
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "hri_msgs/msg/ids_list.hpp"
 #include "hri_msgs/msg/normalized_region_of_interest2_d.hpp"
+#include "opencv2/imgproc.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "social_perception/math_utils.hpp"
+#include "social_perception/param_utils.hpp"
 #include "social_perception/yolo_body_detector.hpp"
-#include "tf2/LinearMath/Quaternion.h"
 #include "tf2_eigen/tf2_eigen.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_broadcaster.h"
 #include "tf2_ros/transform_listener.h"
+#include "visualization_msgs/msg/marker_array.hpp"
 
 namespace social_perception
 {
@@ -35,27 +40,77 @@ public:
   BodyDetector2DNode()
   : Node("body_detector_2d_node")
   {
-    image_topic_ = this->declare_parameter<std::string>(
-      "image_topic", "/camera_rgb_top/image_raw");
-    camera_info_topic_ = this->declare_parameter<std::string>(
-      "camera_info_topic", "/camera_rgb_top/camera_info");
-    target_frame_ = this->declare_parameter<std::string>("target_frame", "odom");
-    ground_frame_ = this->declare_parameter<std::string>("ground_frame", "base_footprint");
-    target_fps_ = std::max(1.0, this->declare_parameter<double>("target_fps", 10.0));
-    publish_body_tf_ = this->declare_parameter<bool>("publish_body_tf", true);
+    image_topic_ = declareStringParam(
+      this, "image_topic", "/camera_rgb_top/image_raw",
+      "Topico sensor_msgs/Image da camera RGB superior (~1.50m de altura).", "", true);
+    camera_info_topic_ = declareStringParam(
+      this, "camera_info_topic", "/camera_rgb_top/camera_info",
+      "Topico sensor_msgs/CameraInfo com a matriz intrinseca pinhole K (fx, fy, cx, cy).",
+      "", true);
+    target_frame_ = declareStringParam(
+      this, "target_frame", "odom",
+      "Frame fixo de referencia onde os frames TF body_<id> e marcadores 3D sao publicados.",
+      "", true);
+    ground_frame_ = declareStringParam(
+      this, "ground_frame", "base_footprint",
+      "Frame que define a cota z do plano do solo (z_ground) para intersecao raio-plano.",
+      "", true);
+    target_fps_ = std::max(
+      1.0,
+      declareDoubleParam(
+        this, "target_fps", 10.0,
+        "Taxa maxima de inferencia em CPU (Hz); quadros excedentes sao descartados antes da CNN.",
+        1.0, 30.0));
+    publish_body_tf_ = declareBoolParam(
+      this, "publish_body_tf", true,
+      "Publica frames TF REP-155 'body_<id>' projetados em 3D para consumo via libhri.");
+    publish_debug_image_ = declareBoolParam(
+      this, "publish_debug_image", true,
+      "Publica imagem anotada com bounding boxes, IDs e distancia 3D em /social_perception/body_detections_image.");
+    publish_debug_markers_ = declareBoolParam(
+      this, "publish_debug_markers", true,
+      "Publica raios opticos e cilindros 3D projetados no solo em /social_perception/body_markers.");
 
     YoloBodyDetectorConfig cfg;
-    cfg.onnx_model_path = this->declare_parameter<std::string>("onnx_model_path", "");
-    cfg.input_width = this->declare_parameter<int>("input_width", 320);
-    cfg.input_height = this->declare_parameter<int>("input_height", 320);
-    cfg.conf_threshold = static_cast<float>(this->declare_parameter<double>("conf_threshold", 0.40));
-    cfg.nms_threshold = static_cast<float>(this->declare_parameter<double>("nms_threshold", 0.45));
-    cfg.nominal_person_height_m = this->declare_parameter<double>("nominal_person_height_m", 1.68);
-    cfg.max_detection_range_m = this->declare_parameter<double>("max_detection_range_m", 10.0);
-    cfg.bottom_border_margin_px = this->declare_parameter<int>("bottom_border_margin_px", 12);
-    cfg.iou_match_threshold =
-      static_cast<float>(this->declare_parameter<double>("iou_match_threshold", 0.25));
-    cfg.max_missed_frames = this->declare_parameter<int>("max_missed_frames", 5);
+    cfg.onnx_model_path = declareStringParam(
+      this, "onnx_model_path", "",
+      "Caminho para o arquivo ONNX YOLOv8n/YOLOv5n (exportado com opset=12 para OpenCV DNN CPU).");
+    cfg.input_width = declareIntParam(
+      this, "input_width", 320,
+      "Largura (px) do blob quadrado/letterbox de entrada na rede neural (multiplo de 32).",
+      160, 640, 32);
+    cfg.input_height = declareIntParam(
+      this, "input_height", 320,
+      "Altura (px) do blob quadrado/letterbox de entrada na rede neural (multiplo de 32).",
+      160, 640, 32);
+    cfg.conf_threshold = static_cast<float>(declareDoubleParam(
+      this, "conf_threshold", 0.40,
+      "Limiar minimo de confianca da classe 'person' (COCO id=0) antes do NMS.",
+      0.10, 0.95));
+    cfg.nms_threshold = static_cast<float>(declareDoubleParam(
+      this, "nms_threshold", 0.45,
+      "Limiar de IoU do Non-Maximum Suppression (NMS) para suprimir caixas sobrepostas.",
+      0.10, 0.90));
+    cfg.nominal_person_height_m = declareDoubleParam(
+      this, "nominal_person_height_m", 1.68,
+      "Altura humana nominal H_nom (m) usada no fallback pinhole (fy * H_nom / h_px) quando os pes saem pela borda inferior.",
+      1.20, 2.10);
+    cfg.max_detection_range_m = declareDoubleParam(
+      this, "max_detection_range_m", 10.0,
+      "Alcance horizontal maximo (m) permitido na projecao 3D raio-solo.",
+      2.0, 25.0);
+    cfg.bottom_border_margin_px = declareIntParam(
+      this, "bottom_border_margin_px", 12,
+      "Margem inferior da imagem (px) abaixo da qual os pes sao considerados truncados (ativa fallback por altura).",
+      0, 80);
+    cfg.iou_match_threshold = static_cast<float>(declareDoubleParam(
+      this, "iou_match_threshold", 0.25,
+      "IoU minimo entre frames consecutivos para manter o mesmo ID REP-155 (ex: b0001).",
+      0.05, 0.85));
+    cfg.max_missed_frames = declareIntParam(
+      this, "max_missed_frames", 5,
+      "Numero maximo de frames perdidos antes de reciclar um ID 2D interno.",
+      1, 30);
 
     detector_.setConfig(cfg);
     if (!detector_.isModelLoaded()) {
@@ -71,11 +126,18 @@ public:
         cfg.onnx_model_path.c_str(), cfg.input_width, cfg.input_height, target_fps_);
     }
 
+    param_cb_handle_ = this->add_on_set_parameters_callback(
+      std::bind(&BodyDetector2DNode::onParametersChanged, this, std::placeholders::_1));
+
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
     tracked_ids_pub_ = this->create_publisher<hri_msgs::msg::IdsList>("/humans/bodies/tracked", 10);
+    debug_img_pub_ = this->create_publisher<sensor_msgs::msg::Image>(
+      "/social_perception/body_detections_image", 2);
+    marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
+      "/social_perception/body_markers", 5);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
     cam_info_sub_ = this->create_subscription<sensor_msgs::msg::CameraInfo>(
@@ -99,18 +161,76 @@ public:
   }
 
 private:
+  rcl_interfaces::msg::SetParametersResult onParametersChanged(
+    const std::vector<rclcpp::Parameter> & params)
+  {
+    rcl_interfaces::msg::SetParametersResult res;
+    res.successful = true;
+
+    std::lock_guard<std::mutex> lock(detector_mutex_);
+    YoloBodyDetectorConfig cfg = detector_.getConfig();
+
+    for (const auto & p : params) {
+      const auto & name = p.get_name();
+      if (name == "target_fps") {
+        target_fps_ = std::max(1.0, p.as_double());
+      } else if (name == "publish_body_tf") {
+        publish_body_tf_ = p.as_bool();
+      } else if (name == "publish_debug_image") {
+        publish_debug_image_ = p.as_bool();
+      } else if (name == "publish_debug_markers") {
+        publish_debug_markers_ = p.as_bool();
+      } else if (name == "onnx_model_path") {
+        cfg.onnx_model_path = p.as_string();
+      } else if (name == "input_width") {
+        cfg.input_width = static_cast<int>(p.as_int());
+      } else if (name == "input_height") {
+        cfg.input_height = static_cast<int>(p.as_int());
+      } else if (name == "conf_threshold") {
+        cfg.conf_threshold = static_cast<float>(p.as_double());
+      } else if (name == "nms_threshold") {
+        cfg.nms_threshold = static_cast<float>(p.as_double());
+      } else if (name == "nominal_person_height_m") {
+        cfg.nominal_person_height_m = p.as_double();
+      } else if (name == "max_detection_range_m") {
+        cfg.max_detection_range_m = p.as_double();
+      } else if (name == "bottom_border_margin_px") {
+        cfg.bottom_border_margin_px = static_cast<int>(p.as_int());
+      } else if (name == "iou_match_threshold") {
+        cfg.iou_match_threshold = static_cast<float>(p.as_double());
+      } else if (name == "max_missed_frames") {
+        cfg.max_missed_frames = static_cast<int>(p.as_int());
+      }
+    }
+
+    detector_.setConfig(cfg);
+    return res;
+  }
+
   void onImage(const sensor_msgs::msg::Image::SharedPtr msg)
   {
-    if (!detector_.isModelLoaded()) {
-      return;
+    double fps = 10.0;
+    bool pub_tf = true;
+    bool pub_dbg_img = true;
+    bool pub_dbg_mk = true;
+    {
+      std::lock_guard<std::mutex> lock(detector_mutex_);
+      if (!detector_.isModelLoaded()) {
+        return;
+      }
+      fps = target_fps_;
+      pub_tf = publish_body_tf_;
+      pub_dbg_img = publish_debug_image_;
+      pub_dbg_mk = publish_debug_markers_;
     }
 
     const rclcpp::Time now_stamp = this->now();
-    const double min_period = 1.0 / target_fps_;
-    if (last_process_time_.nanoseconds() > 0 &&
-        (now_stamp - last_process_time_).seconds() < min_period * 0.92)
-    {
-      return;
+    const double min_period = 1.0 / fps;
+    if (last_process_time_.nanoseconds() > 0) {
+      const double elapsed = (now_stamp - last_process_time_).seconds();
+      if (elapsed >= 0.0 && elapsed < min_period * 0.92) {
+        return;
+      }
     }
     last_process_time_ = now_stamp;
 
@@ -161,7 +281,6 @@ private:
     }
 
     if (!has_tf) {
-      // Nominal 1.50m optical mount fallback so 2D ROIs still publish cleanly
       optical_to_target = Eigen::Isometry3d::Identity();
       optical_to_target.translate(Eigen::Vector3d(0.08, 0.0, 1.50));
       Eigen::Matrix3d R_opt;
@@ -171,8 +290,11 @@ private:
       optical_to_target.rotate(R_opt);
     }
 
-    const auto detections =
-      detector_.detect(cv_ptr->image, K, optical_to_target, ground_z_in_target);
+    std::vector<BodyDetection2D> detections;
+    {
+      std::lock_guard<std::mutex> lock(detector_mutex_);
+      detections = detector_.detect(cv_ptr->image, K, optical_to_target, ground_z_in_target);
+    }
 
     hri_msgs::msg::IdsList ids_msg;
     ids_msg.header.stamp = msg->header.stamp;
@@ -202,7 +324,7 @@ private:
       roi_msg.c = det.confidence;
       it->second->publish(roi_msg);
 
-      if (publish_body_tf_ && has_tf && det.position_target.has_value()) {
+      if (pub_tf && has_tf && det.position_target.has_value()) {
         geometry_msgs::msg::TransformStamped tf_body;
         tf_body.header.stamp = msg->header.stamp;
         tf_body.header.frame_id = target_frame_;
@@ -211,14 +333,12 @@ private:
         tf_body.transform.translation.y = det.position_target->y();
         tf_body.transform.translation.z = det.position_target->z();
         tf2::Quaternion q;
-        // Face roughly back toward camera by default when only 2D bbox is known
         q.setRPY(0.0, 0.0, normalizeAngle(det.bearing_rad + M_PI));
         tf_body.transform.rotation = tf2::toMsg(q);
         tfs_to_send.push_back(tf_body);
       }
     }
 
-    // Prune stale per-body ROI publishers so memory never grows unbounded
     for (auto it = roi_pubs_.begin(); it != roi_pubs_.end(); ) {
       if (active_ids.find(it->first) == active_ids.end()) {
         it = roi_pubs_.erase(it);
@@ -232,9 +352,157 @@ private:
       tf_broadcaster_->sendTransform(tfs_to_send);
     }
 
+    if (pub_dbg_img) {
+      publishDebugImage(msg->header, cv_ptr->image, detections);
+    }
+    if (pub_dbg_mk && has_tf) {
+      publishDebugMarkers(
+        msg->header.stamp, optical_to_target.translation(), detections);
+    }
+
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     publishDiagnostics(ms, detections.size());
+  }
+
+  void publishDebugImage(
+    const std_msgs::msg::Header & header,
+    const cv::Mat & bgr,
+    const std::vector<BodyDetection2D> & detections)
+  {
+    cv::Mat vis = bgr.clone();
+    for (const auto & det : detections) {
+      const cv::Scalar color =
+        det.used_height_fallback ? cv::Scalar(0, 180, 255) : cv::Scalar(40, 230, 60);
+      const cv::Rect rect(
+        static_cast<int>(std::round(det.bbox_px.x)),
+        static_cast<int>(std::round(det.bbox_px.y)),
+        static_cast<int>(std::round(det.bbox_px.width)),
+        static_cast<int>(std::round(det.bbox_px.height)));
+      cv::rectangle(vis, rect, color, 2);
+
+      const cv::Point foot_pt(
+        rect.x + rect.width / 2, std::min(vis.rows - 2, rect.y + rect.height));
+      cv::circle(vis, foot_pt, 5, cv::Scalar(0, 255, 255), -1);
+
+      char label[96];
+      if (det.position_target.has_value()) {
+        std::snprintf(
+          label, sizeof(label), "%s %.0f%% r=%.2fm %s",
+          det.body_id.c_str(), det.confidence * 100.0f, det.estimated_range,
+          det.used_height_fallback ? "[PINHOLE-H]" : "[GROUND]");
+      } else {
+        std::snprintf(
+          label, sizeof(label), "%s %.0f%% [2D-ONLY]",
+          det.body_id.c_str(), det.confidence * 100.0f);
+      }
+
+      int baseline = 0;
+      const cv::Size tsize =
+        cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.48, 1, &baseline);
+      const int ty = std::max(tsize.height + 4, rect.y);
+      cv::rectangle(
+        vis,
+        cv::Point(rect.x, ty - tsize.height - 4),
+        cv::Point(rect.x + tsize.width + 6, ty + 2),
+        color, cv::FILLED);
+      cv::putText(
+        vis, label, cv::Point(rect.x + 3, ty - 2),
+        cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(15, 15, 15), 1, cv::LINE_AA);
+    }
+
+    cv_bridge::CvImage out_cv(header, "bgr8", vis);
+    debug_img_pub_->publish(*out_cv.toImageMsg());
+  }
+
+  void publishDebugMarkers(
+    const builtin_interfaces::msg::Time & stamp,
+    const Eigen::Vector3d & cam_origin_target,
+    const std::vector<BodyDetection2D> & detections)
+  {
+    visualization_msgs::msg::MarkerArray ma;
+    visualization_msgs::msg::Marker clear;
+    clear.header.stamp = stamp;
+    clear.header.frame_id = target_frame_;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    ma.markers.push_back(clear);
+
+    for (size_t i = 0; i < detections.size(); ++i) {
+      const auto & det = detections[i];
+      if (!det.position_target.has_value()) {
+        continue;
+      }
+
+      visualization_msgs::msg::Marker cyl;
+      cyl.header.stamp = stamp;
+      cyl.header.frame_id = target_frame_;
+      cyl.ns = "body_ground_projection";
+      cyl.id = static_cast<int>(i);
+      cyl.type = visualization_msgs::msg::Marker::CYLINDER;
+      cyl.action = visualization_msgs::msg::Marker::ADD;
+      cyl.pose.position.x = det.position_target->x();
+      cyl.pose.position.y = det.position_target->y();
+      cyl.pose.position.z = det.position_target->z() + 0.85;
+      cyl.pose.orientation.w = 1.0;
+      cyl.scale.x = 0.36;
+      cyl.scale.y = 0.36;
+      cyl.scale.z = 1.70;
+      cyl.color.r = det.used_height_fallback ? 1.0f : 0.1f;
+      cyl.color.g = det.used_height_fallback ? 0.65f : 0.85f;
+      cyl.color.b = 1.0f;
+      cyl.color.a = 0.42f;
+      cyl.lifetime = rclcpp::Duration::from_seconds(0.30);
+      ma.markers.push_back(cyl);
+
+      visualization_msgs::msg::Marker ray;
+      ray.header = cyl.header;
+      ray.ns = "body_rays";
+      ray.id = static_cast<int>(i);
+      ray.type = visualization_msgs::msg::Marker::LINE_LIST;
+      ray.action = visualization_msgs::msg::Marker::ADD;
+      ray.pose.orientation.w = 1.0;
+      ray.scale.x = 0.015;
+      ray.color.r = 0.2f;
+      ray.color.g = 0.9f;
+      ray.color.b = 1.0f;
+      ray.color.a = 0.60f;
+      ray.lifetime = cyl.lifetime;
+      geometry_msgs::msg::Point p0, p1;
+      p0.x = cam_origin_target.x();
+      p0.y = cam_origin_target.y();
+      p0.z = cam_origin_target.z();
+      p1.x = det.position_target->x();
+      p1.y = det.position_target->y();
+      p1.z = det.position_target->z();
+      ray.points = {p0, p1};
+      ma.markers.push_back(ray);
+
+      visualization_msgs::msg::Marker txt;
+      txt.header = cyl.header;
+      txt.ns = "body_labels";
+      txt.id = static_cast<int>(i);
+      txt.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+      txt.action = visualization_msgs::msg::Marker::ADD;
+      txt.pose.position.x = det.position_target->x();
+      txt.pose.position.y = det.position_target->y();
+      txt.pose.position.z = det.position_target->z() + 1.85;
+      txt.pose.orientation.w = 1.0;
+      txt.scale.z = 0.16;
+      txt.color.r = 0.8f;
+      txt.color.g = 1.0f;
+      txt.color.b = 1.0f;
+      txt.color.a = 0.95f;
+      char buf[80];
+      std::snprintf(
+        buf, sizeof(buf), "body_%s (%.2fm %s)",
+        det.body_id.c_str(), det.estimated_range,
+        det.used_height_fallback ? "PINHOLE" : "GND");
+      txt.text = buf;
+      txt.lifetime = cyl.lifetime;
+      ma.markers.push_back(txt);
+    }
+
+    marker_pub_->publish(ma);
   }
 
   void publishDiagnostics(double compute_ms, size_t count)
@@ -261,25 +529,32 @@ private:
   std::string camera_info_topic_;
   std::string target_frame_;
   std::string ground_frame_;
+
+  std::mutex detector_mutex_;
   double target_fps_ = 10.0;
   bool publish_body_tf_ = true;
-
+  bool publish_debug_image_ = true;
+  bool publish_debug_markers_ = true;
   YoloBodyDetector detector_;
-  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
-  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
+
+  rclcpp::Time last_process_time_{0, 0, RCL_ROS_TIME};
 
   std::mutex info_mutex_;
   CameraIntrinsics intrinsics_;
   bool has_intrinsics_ = false;
-  rclcpp::Time last_process_time_{0, 0, RCL_ROS_TIME};
+
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr cam_info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Publisher<hri_msgs::msg::IdsList>::SharedPtr tracked_ids_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr debug_img_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
-  std::unordered_map<
-    std::string,
+  std::unordered_map<std::string,
     rclcpp::Publisher<hri_msgs::msg::NormalizedRegionOfInterest2D>::SharedPtr> roi_pubs_;
 };
 
@@ -292,4 +567,3 @@ int main(int argc, char ** argv)
   rclcpp::shutdown();
   return 0;
 }
-

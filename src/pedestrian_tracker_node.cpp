@@ -23,6 +23,7 @@
 #include "people_msgs/msg/people.hpp"
 #include "people_msgs/msg/person.hpp"
 #include "people_msgs/msg/position_measurement_array.hpp"
+#include "rcl_interfaces/msg/set_parameters_result.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/image_encodings.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
@@ -33,6 +34,7 @@
 #include "social_perception/math_utils.hpp"
 #include "social_perception/mht_tracker.hpp"
 #include "social_perception/occlusion_model.hpp"
+#include "social_perception/param_utils.hpp"
 #include "social_perception/yolo_body_detector.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
@@ -55,78 +57,175 @@ public:
   PedestrianTrackerNode()
   : Node("pedestrian_tracker_node")
   {
-    target_frame_ = this->declare_parameter<std::string>("target_frame", "odom");
-    lidar_detections_topic_ = this->declare_parameter<std::string>(
-      "lidar_detections_topic", "/social_perception/lidar_detections");
-    scan_topic_ = this->declare_parameter<std::string>("scan_topic", "/base_scan_front_filtered");
-    odom_topic_ = this->declare_parameter<std::string>("odom_topic", "/odometry/filtered");
-    map_topic_ = this->declare_parameter<std::string>("map_topic", "/map");
-    keepout_topic_ = this->declare_parameter<std::string>("keepout_topic", "/keepout_filter_mask");
-    people_topic_ = this->declare_parameter<std::string>("people_topic", "/people");
-    publish_rate_hz_ = std::max(1.0, this->declare_parameter<double>("publish_rate_hz", 10.0));
+    target_frame_ = declareStringParam(
+      this, "target_frame", "odom",
+      "Frame fixo continuo no qual os estados [px, py, vx, vy] do SR-EKF sao estimados e publicados.",
+      "", true);
+    lidar_detections_topic_ = declareStringParam(
+      this, "lidar_detections_topic", "/social_perception/lidar_detections",
+      "Topico people_msgs/PositionMeasurementArray proveniente do lidar_leg_detector_node.",
+      "", true);
+    scan_topic_ = declareStringParam(
+      this, "scan_topic", "/base_scan_front_filtered",
+      "Topico LaserScan 2D usado para raycasting polar O(1) do modelo de oclusao.",
+      "", true);
+    odom_topic_ = declareStringParam(
+      this, "odom_topic", "/odometry/filtered",
+      "Topico nav_msgs/Odometry para monitorar |omega_robo| na confirmacao cinematica adaptativa.",
+      "", true);
+    map_topic_ = declareStringParam(
+      this, "map_topic", "/map",
+      "Mapa estatico nav_msgs/OccupancyGrid para eliminar imediatamente tracks ocluidos que entrem em paredes.",
+      "", true);
+    keepout_topic_ = declareStringParam(
+      this, "keepout_topic", "/keepout_filter_mask",
+      "Mascara keepout opcional usada na poda espacial de tracks ocluidos.", "", true);
+    people_topic_ = declareStringParam(
+      this, "people_topic", "/people",
+      "Topico de saida people_msgs/People consumido pela ProxemicLayer e controladores sociais.",
+      "", true);
+    publish_rate_hz_ = std::max(
+      1.0,
+      declareDoubleParam(
+        this, "publish_rate_hz", 10.0,
+        "Frequencia (Hz) do ciclo de predicao do SR-EKF e publicacao de /people, REP-155 e marcadores.",
+        1.0, 50.0, 0.0, true));
 
-    enable_libhri_ = this->declare_parameter<bool>("enable_libhri", true);
-    publish_hri_persons_ = this->declare_parameter<bool>("publish_hri_persons", true);
-    default_dominant_side_ = this->declare_parameter<std::string>("default_dominant_side", "right");
+    enable_libhri_ = declareBoolParam(
+      this, "enable_libhri", true,
+      "Ativa HRIListener (ROS4HRI) para fundir corpos, faces e pessoas (/humans/*) em coordenadas polares/cartesianas.",
+      true);
+    publish_hri_persons_ = declareBoolParam(
+      this, "publish_hri_persons", true,
+      "Publica /humans/persons/tracked e sub-topicos REP-155 (desative se hri_person_manager externo estiver ativo).");
+    default_dominant_side_ = declareStringParam(
+      this, "default_dominant_side", "right",
+      "Convencao cultural de lado dominante ('right' ou 'left') anexada as tags de cada pedestre.",
+      "right | left");
 
-    // Optional 30cm RealSense RGB-D 2D aligned depth ROI validation (zero PointCloud2!)
-    enable_rgbd_validation_ = this->declare_parameter<bool>("enable_rgbd_validation", true);
-    rgbd_depth_topic_ = this->declare_parameter<std::string>(
-      "rgbd_depth_topic", "/camera/camera/aligned_depth_to_color/image_raw");
-    rgbd_info_topic_ = this->declare_parameter<std::string>(
-      "rgbd_info_topic", "/camera/camera/aligned_depth_to_color/camera_info");
-    rgbd_max_validation_range_ =
-      this->declare_parameter<double>("rgbd_max_validation_range", 2.50);
+    enable_rgbd_validation_ = declareBoolParam(
+      this, "enable_rgbd_validation", true,
+      "Valida candidatos do LiDAR consultando mediana 9x9 na imagem de profundidade alinhada RGB-D (sem PointCloud2).",
+      true);
+    rgbd_depth_topic_ = declareStringParam(
+      this, "rgbd_depth_topic", "/camera/camera/aligned_depth_to_color/image_raw",
+      "Topico 2D de profundidade alinhada da camera RGB-D frontal (~30cm do solo).", "", true);
+    rgbd_info_topic_ = declareStringParam(
+      this, "rgbd_info_topic", "/camera/camera/aligned_depth_to_color/camera_info",
+      "Topico CameraInfo correspondente a imagem de profundidade alinhada RGB-D.", "", true);
+    rgbd_max_validation_range_ = declareDoubleParam(
+      this, "rgbd_max_validation_range", 2.50,
+      "Alcance maximo (m) ate onde a profundidade RGB-D e usada para reforcar/atenuar candidatos.",
+      0.50, 6.0);
 
-    // Tracker, Kinematic Confirmation & Occlusion Parameters
     MhtTrackerConfig tcfg;
-    const std::string assoc_str =
-      this->declare_parameter<std::string>("association_method", "mht");
+    const std::string assoc_str = declareStringParam(
+      this, "association_method", "mht",
+      "Metodo de associacao de dados: 'mht' (K-melhores hipoteses de Murty + N-scan pruning) ou 'gnn' (Hungaro).",
+      "mht | gnn");
     tcfg.association_method =
       (assoc_str == "gnn") ? AssociationMethod::kGnn : AssociationMethod::kMht;
-    tcfg.accel_noise_std = this->declare_parameter<double>("accel_noise_std", 0.75);
-    tcfg.occluded_velocity_damping =
-      this->declare_parameter<double>("occluded_velocity_damping", 0.88);
-    tcfg.max_pedestrian_speed = this->declare_parameter<double>("max_pedestrian_speed", 2.60);
-    tcfg.stationary_speed_threshold =
-      this->declare_parameter<double>("stationary_speed_threshold", 0.12);
-    tcfg.gating_chi2_2dof = this->declare_parameter<double>("gating_chi2_2dof", 9.2103);
-    tcfg.max_global_hypotheses = this->declare_parameter<int>("max_global_hypotheses", 6);
-    tcfg.n_scan_pruning = this->declare_parameter<int>("n_scan_pruning", 3);
+    tcfg.accel_noise_std = declareDoubleParam(
+      this, "accel_noise_std", 0.75,
+      "Desvio-padrao sigma_a (m/s^2) do ruido branco de aceleracao continua na matriz Q(dt) do SR-EKF.",
+      0.05, 5.0);
+    tcfg.occluded_velocity_damping = declareDoubleParam(
+      this, "occluded_velocity_damping", 0.88,
+      "Fator de amortecimento exponencial da velocidade [0.5, 1.0] durante coasting em estado Occluded [OCC].",
+      0.50, 1.0);
+    tcfg.max_pedestrian_speed = declareDoubleParam(
+      this, "max_pedestrian_speed", 2.60,
+      "Velocidade escalar maxima plausivel (m/s) para clamp de seguranca no estado do pedestre.",
+      0.50, 6.0);
+    tcfg.stationary_speed_threshold = declareDoubleParam(
+      this, "stationary_speed_threshold", 0.12,
+      "Limiar de velocidade (m/s) abaixo do qual o pedestre e considerado estacionario.",
+      0.02, 0.60);
+    tcfg.gating_chi2_2dof = declareDoubleParam(
+      this, "gating_chi2_2dof", 9.2103,
+      "Limiar qui-quadrado com 2 GL para gating de Mahalanobis (5.991=95%, 9.2103=99%, 13.816=99.9%).",
+      2.0, 25.0);
+    tcfg.max_global_hypotheses = declareIntParam(
+      this, "max_global_hypotheses", 6,
+      "Numero maximo K de hipoteses conjuntas globais mantidas simultaneamente na arvore MHT de Murty.",
+      1, 20);
+    tcfg.n_scan_pruning = declareIntParam(
+      this, "n_scan_pruning", 3,
+      "Janela N-scan para poda de ramos alternativos antigos no MHT.",
+      1, 10);
 
-    tcfg.hits_to_confirm = this->declare_parameter<int>("hits_to_confirm", 3);
-    tcfg.lidar_only_hits_to_confirm =
-      this->declare_parameter<int>("lidar_only_hits_to_confirm", 5);
-    tcfg.min_lidar_displacement_to_confirm =
-      this->declare_parameter<double>("min_lidar_displacement_to_confirm", 0.30);
-    tcfg.turn_displacement_penalty_gain =
-      this->declare_parameter<double>("turn_displacement_penalty_gain", 0.25);
-    tcfg.min_lidar_speed_to_confirm =
-      this->declare_parameter<double>("min_lidar_speed_to_confirm", 0.20);
-    tcfg.max_confirm_heading_mismatch_rad =
-      this->declare_parameter<double>("max_confirm_heading_mismatch_rad", 1.15);
-    tcfg.max_tentative_stationary_age_sec =
-      this->declare_parameter<double>("max_tentative_stationary_age_sec", 1.50);
+    tcfg.hits_to_confirm = declareIntParam(
+      this, "hits_to_confirm", 3,
+      "Observacoes consistentes necessarias para confirmar uma pista validada visualmente (camera/HRI).",
+      1, 15);
+    tcfg.lidar_only_hits_to_confirm = declareIntParam(
+      this, "lidar_only_hits_to_confirm", 5,
+      "Observacoes consistentes minimas exigidas para confirmar uma pista vista exclusivamente pelo LiDAR.",
+      2, 25);
+    tcfg.min_lidar_displacement_to_confirm = declareDoubleParam(
+      this, "min_lidar_displacement_to_confirm", 0.30,
+      "Deslocamento liquido minimo desde a origem (m) exigido para confirmar pista exclusiva de LiDAR (bloqueia pes de mesa).",
+      0.0, 2.0);
+    tcfg.turn_displacement_penalty_gain = declareDoubleParam(
+      this, "turn_displacement_penalty_gain", 0.25,
+      "Exigencia extra de deslocamento por velocidade angular do robo (m por rad/s) durante curvas.",
+      0.0, 1.5);
+    tcfg.min_lidar_speed_to_confirm = declareDoubleParam(
+      this, "min_lidar_speed_to_confirm", 0.20,
+      "Velocidade filtrada minima (m/s) no SR-EKF exigida no instante da confirmacao exclusiva por LiDAR.",
+      0.0, 1.5);
+    tcfg.max_confirm_heading_mismatch_rad = declareDoubleParam(
+      this, "max_confirm_heading_mismatch_rad", 1.15,
+      "Diferenca angular maxima (rad) entre vetor velocidade e vetor deslocamento liquido para confirmar pista de LiDAR.",
+      0.20, 3.14);
+    tcfg.max_tentative_stationary_age_sec = declareDoubleParam(
+      this, "max_tentative_stationary_age_sec", 1.50,
+      "Tempo maximo (s) que um candidato Tentative imovel de LiDAR sobrevive antes de ser reciclado.",
+      0.30, 10.0);
 
-    tcfg.min_confirmed_hits_for_occlusion =
-      this->declare_parameter<int>("min_confirmed_hits_for_occlusion", 8);
-    tcfg.max_visible_miss_time_sec =
-      this->declare_parameter<double>("max_visible_miss_time_sec", 0.80);
-    tcfg.max_out_of_fov_time_sec =
-      this->declare_parameter<double>("max_out_of_fov_time_sec", 0.60);
-    tcfg.max_occluded_Hold_time_sec =
-      this->declare_parameter<double>("max_occluded_hold_time_sec", 3.00);
-    tcfg.static_wall_clearance_m =
-      this->declare_parameter<double>("static_wall_clearance_m", 0.12);
-    tcfg.min_birth_separation_m = this->declare_parameter<double>("min_birth_separation_m", 0.45);
+    tcfg.min_confirmed_hits_for_occlusion = declareIntParam(
+      this, "min_confirmed_hits_for_occlusion", 8,
+      "Maturidade minima (numero total de hits confirmados) exigida antes de conceder retencao prolongada de oclusao [OCC].",
+      1, 40);
+    tcfg.max_visible_miss_time_sec = declareDoubleParam(
+      this, "max_visible_miss_time_sec", 0.80,
+      "Tempo maximo (s) sem deteccao quando o raycasting indica linha de visada desimpedida.",
+      0.10, 5.0);
+    tcfg.max_out_of_fov_time_sec = declareDoubleParam(
+      this, "max_out_of_fov_time_sec", 0.60,
+      "Tempo maximo (s) de retencao quando a pista sai do campo angular/alcance do LiDAR.",
+      0.10, 5.0);
+    tcfg.max_occluded_Hold_time_sec = declareDoubleParam(
+      this, "max_occluded_hold_time_sec", 3.00,
+      "Tempo maximo (s) mantendo predicao [OCC] quando ha obstaculo mais proximo bloqueando a linha de visada.",
+      0.20, 10.0);
+    tcfg.static_wall_clearance_m = declareDoubleParam(
+      this, "static_wall_clearance_m", 0.12,
+      "Margem espacial (m) ao redor de paredes do /map para eliminar imediatamente pistas [OCC] que atravessem paredes.",
+      0.0, 0.80);
+    tcfg.min_birth_separation_m = declareDoubleParam(
+      this, "min_birth_separation_m", 0.45,
+      "Separacao espacial minima (m) de pistas existentes para criar uma nova pista Tentative.",
+      0.15, 1.50);
     tracker_.setConfig(tcfg);
 
     OcclusionConfig ocfg;
-    ocfg.occlusion_margin_m = this->declare_parameter<double>("occlusion_margin_m", 0.25);
-    ocfg.max_sensor_range = this->declare_parameter<double>("max_sensor_range", 7.50);
+    ocfg.occlusion_margin_m = declareDoubleParam(
+      this, "occlusion_margin_m", 0.25,
+      "Margem radial (m): se o feixe do LiDAR medir r_scan < r_track - margem, a pista e marcada como ocluida [OCC].",
+      0.05, 1.0);
+    ocfg.max_sensor_range = declareDoubleParam(
+      this, "max_sensor_range", 7.50,
+      "Alcance util maximo (m) considerado pelo modelo polar de oclusao.",
+      1.0, 25.0);
     occlusion_model_.setConfig(ocfg);
 
-    enable_group_detection_ = this->declare_parameter<bool>("enable_group_detection", true);
+    enable_group_detection_ = declareBoolParam(
+      this, "enable_group_detection", true,
+      "Ativa detector sociologico de F-formations de Kendon (O-Space e p-Space) para grupos conversacionais.");
+
+    param_cb_handle_ = this->add_on_set_parameters_callback(
+      std::bind(&PedestrianTrackerNode::onParametersChanged, this, std::placeholders::_1));
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -225,6 +324,81 @@ public:
   }
 
 private:
+  rcl_interfaces::msg::SetParametersResult onParametersChanged(
+    const std::vector<rclcpp::Parameter> & params)
+  {
+    rcl_interfaces::msg::SetParametersResult res;
+    res.successful = true;
+
+    std::lock_guard<std::mutex> lock(tracker_mutex_);
+    MhtTrackerConfig tcfg = tracker_.getConfig();
+    OcclusionConfig ocfg = occlusion_model_.getConfig();
+
+    for (const auto & p : params) {
+      const auto & name = p.get_name();
+      if (name == "publish_hri_persons") {
+        publish_hri_persons_ = p.as_bool();
+      } else if (name == "default_dominant_side") {
+        default_dominant_side_ = p.as_string();
+      } else if (name == "rgbd_max_validation_range") {
+        rgbd_max_validation_range_ = p.as_double();
+      } else if (name == "enable_group_detection") {
+        enable_group_detection_ = p.as_bool();
+      } else if (name == "association_method") {
+        tcfg.association_method =
+          (p.as_string() == "gnn") ? AssociationMethod::kGnn : AssociationMethod::kMht;
+      } else if (name == "accel_noise_std") {
+        tcfg.accel_noise_std = p.as_double();
+      } else if (name == "occluded_velocity_damping") {
+        tcfg.occluded_velocity_damping = p.as_double();
+      } else if (name == "max_pedestrian_speed") {
+        tcfg.max_pedestrian_speed = p.as_double();
+      } else if (name == "stationary_speed_threshold") {
+        tcfg.stationary_speed_threshold = p.as_double();
+      } else if (name == "gating_chi2_2dof") {
+        tcfg.gating_chi2_2dof = p.as_double();
+      } else if (name == "max_global_hypotheses") {
+        tcfg.max_global_hypotheses = static_cast<int>(p.as_int());
+      } else if (name == "n_scan_pruning") {
+        tcfg.n_scan_pruning = static_cast<int>(p.as_int());
+      } else if (name == "hits_to_confirm") {
+        tcfg.hits_to_confirm = static_cast<int>(p.as_int());
+      } else if (name == "lidar_only_hits_to_confirm") {
+        tcfg.lidar_only_hits_to_confirm = static_cast<int>(p.as_int());
+      } else if (name == "min_lidar_displacement_to_confirm") {
+        tcfg.min_lidar_displacement_to_confirm = p.as_double();
+      } else if (name == "turn_displacement_penalty_gain") {
+        tcfg.turn_displacement_penalty_gain = p.as_double();
+      } else if (name == "min_lidar_speed_to_confirm") {
+        tcfg.min_lidar_speed_to_confirm = p.as_double();
+      } else if (name == "max_confirm_heading_mismatch_rad") {
+        tcfg.max_confirm_heading_mismatch_rad = p.as_double();
+      } else if (name == "max_tentative_stationary_age_sec") {
+        tcfg.max_tentative_stationary_age_sec = p.as_double();
+      } else if (name == "min_confirmed_hits_for_occlusion") {
+        tcfg.min_confirmed_hits_for_occlusion = static_cast<int>(p.as_int());
+      } else if (name == "max_visible_miss_time_sec") {
+        tcfg.max_visible_miss_time_sec = p.as_double();
+      } else if (name == "max_out_of_fov_time_sec") {
+        tcfg.max_out_of_fov_time_sec = p.as_double();
+      } else if (name == "max_occluded_hold_time_sec") {
+        tcfg.max_occluded_Hold_time_sec = p.as_double();
+      } else if (name == "static_wall_clearance_m") {
+        tcfg.static_wall_clearance_m = p.as_double();
+      } else if (name == "min_birth_separation_m") {
+        tcfg.min_birth_separation_m = p.as_double();
+      } else if (name == "occlusion_margin_m") {
+        ocfg.occlusion_margin_m = p.as_double();
+      } else if (name == "max_sensor_range") {
+        ocfg.max_sensor_range = p.as_double();
+      }
+    }
+
+    tracker_.setConfig(tcfg);
+    occlusion_model_.setConfig(ocfg);
+    return res;
+  }
+
   void buildStaticMapViews(
     const rclcpp::Time & stamp,
     nav_msgs::msg::OccupancyGrid::SharedPtr & map_hold,
@@ -247,9 +421,17 @@ private:
       const std::string mframe = grid->header.frame_id.empty() ? "map" : grid->header.frame_id;
       Eigen::Isometry2d target_to_map = Eigen::Isometry2d::Identity();
       if (mframe != target_frame_) {
+        std::string tf_err;
+        if (!tf_buffer_->canTransform(
+              mframe, target_frame_, tf2::TimePointZero, tf2::Duration::zero(), &tf_err))
+        {
+          return;
+        }
         try {
           geometry_msgs::msg::TransformStamped tf_msg;
-          if (tf_buffer_->canTransform(mframe, target_frame_, stamp)) {
+          if (tf_buffer_->canTransform(
+                mframe, target_frame_, stamp, rclcpp::Duration::from_nanoseconds(0), &tf_err))
+          {
             tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, stamp);
           } else {
             tf_msg = tf_buffer_->lookupTransform(mframe, target_frame_, tf2::TimePointZero);
@@ -943,6 +1125,7 @@ private:
   MultiModalMhtTracker tracker_;
   LaserOcclusionModel occlusion_model_;
   GroupDetector group_detector_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 
   std::mutex map_mutex_;
   nav_msgs::msg::OccupancyGrid::SharedPtr static_map_;

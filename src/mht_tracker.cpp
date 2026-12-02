@@ -39,6 +39,12 @@ void MultiModalMhtTracker::predict(double timestamp_sec)
   }
 
   double dt = timestamp_sec - *last_predict_time_sec_;
+  if (dt < -1.0) {
+    // Backwards clock jump (e.g. ros2 bag play --loop): reset tracks cleanly for the new pass
+    reset();
+    last_predict_time_sec_ = timestamp_sec;
+    return;
+  }
   if (dt < -0.5) {
     last_predict_time_sec_ = timestamp_sec;
     for (auto & w : worlds_) {

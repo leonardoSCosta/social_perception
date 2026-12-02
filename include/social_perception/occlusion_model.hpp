@@ -33,6 +33,7 @@ public:
   : config_(config) {}
 
   void setConfig(const OcclusionConfig & config) noexcept { config_ = config; }
+  const OcclusionConfig & getConfig() const noexcept { return config_; }
 
   void updateScan(
     const std::vector<float> & ranges,
