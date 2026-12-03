@@ -23,7 +23,6 @@ def _launch_nodes(context, *args, **kwargs):
     assoc_method = LaunchConfiguration('association_method').perform(context).strip()
     pub_hri_str = LaunchConfiguration('publish_hri_persons').perform(context).strip()
     sim_cyl_str = LaunchConfiguration('allow_sim_cylinder_clusters').perform(context).strip()
-    yolo_onnx = LaunchConfiguration('yolo_onnx_path').perform(context).strip()
 
     actions = []
 
@@ -50,8 +49,6 @@ def _launch_nodes(context, *args, **kwargs):
 
     if enable_body:
         body_overrides = {'use_sim_time': use_sim_time}
-        if yolo_onnx:
-            body_overrides['onnx_model_path'] = yolo_onnx
 
         actions.append(
             Node(
@@ -125,8 +122,5 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'allow_sim_cylinder_clusters', default_value='',
             description='Optional override to allow ~0.44m cylindrical clusters in Gazebo pedestrian_sim'),
-        DeclareLaunchArgument(
-            'yolo_onnx_path', default_value='',
-            description='Optional override path to yolov8n.onnx (opset 12); empty uses YAML value'),
         OpaqueFunction(function=_launch_nodes),
     ])

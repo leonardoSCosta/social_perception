@@ -65,6 +65,7 @@ body_detector_2d_node:
 
     # OpenCV DNN CPU inference (export yolov8n.onnx with scripts/export_models.py)
     onnx_model_path: "/home/leonardo/Repositorios/social_interaction_ws/docs/yolov8n.onnx"
+    # onnx_model_path: "/home/socialdroids/social_interaction_ws/docs/yolov8n.onnx"
     input_width: 320
     input_height: 320
     conf_threshold: 0.40
