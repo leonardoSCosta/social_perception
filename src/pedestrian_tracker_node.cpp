@@ -1073,8 +1073,8 @@ private:
       p.position.x = trk.position.x();
       p.position.y = trk.position.y();
       p.position.z = 0.0;
-      p.velocity.x = trk.velocity.x();
-      p.velocity.y = trk.velocity.y();
+      p.velocity.x = trk.velocity.x() * static_cast<int>(!trk.is_stationary);
+      p.velocity.y = trk.velocity.y() * static_cast<int>(!trk.is_stationary);
       p.velocity.z = 0.0;
       p.reliability = trk.reliability;
 
@@ -1270,7 +1270,7 @@ private:
       tf2::Quaternion q;
       q.setRPY(0.0, 0.0, t.yaw);
       arrow.pose.orientation = tf2::toMsg(q);
-      arrow.scale.x = std::max(0.35, t.velocity.norm());
+      arrow.scale.x = std::max(0.05, t.velocity.norm());
       arrow.scale.y = 0.08;
       arrow.scale.z = 0.08;
       arrow.color.r = 1.0f;

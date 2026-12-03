@@ -45,7 +45,7 @@ lidar_leg_detector_node:
 
     # Leg Pairing & Anisotropic Ego-Motion Covariance
     enable_leg_pairing: true
-    min_leg_pair_dist: 0.12
+    min_leg_pair_dist: 0.10
     max_leg_pair_dist: 0.50
     emit_unpaired_legs: true
     paired_pos_std: 0.06
@@ -99,7 +99,7 @@ pedestrian_tracker_node:
 
     # Configurable Data Association: "mht" (Murty K-best + N-scan pruning) | "gnn" (Hungarian)
     association_method: "mht"
-    accel_noise_std: 0.35
+    accel_noise_std: 0.45
     occluded_velocity_damping: 0.88
     max_pedestrian_speed: 2.60
     stationary_speed_threshold: 0.12
