@@ -12,7 +12,7 @@ lidar_leg_detector_node:
     min_range: 0.10
     max_range: 10.0
     use_static_map_filter: true
-    map_inflation_radius: 0.30
+    map_inflation_radius: 0.05
 
     # Configurable Segmentation: "jump_iepf" (obstacle_detector_2 style) | "euclidean"
     segmentation_method: "jump_iepf"
@@ -92,29 +92,29 @@ pedestrian_tracker_node:
     default_dominant_side: "right"
 
     # Lightweight 2D aligned depth ROI check on 30cm RealSense (zero PointCloud2)
-    enable_rgbd_validation: true
+    enable_rgbd_validation: false
     rgbd_depth_topic: "/camera/camera/aligned_depth_to_color/image_raw"
     rgbd_info_topic: "/camera/camera/aligned_depth_to_color/camera_info"
     rgbd_max_validation_range: 2.50
 
     # Configurable Data Association: "mht" (Murty K-best + N-scan pruning) | "gnn" (Hungarian)
     association_method: "mht"
-    accel_noise_std: 0.75
+    accel_noise_std: 0.35
     occluded_velocity_damping: 0.88
     max_pedestrian_speed: 2.60
     stationary_speed_threshold: 0.12
     gating_chi2_2dof: 9.2103
-    max_global_hypotheses: 6
-    n_scan_pruning: 3
+    max_global_hypotheses: 10
+    n_scan_pruning: 6
 
     # Modality-Differentiated Confirmation (blocks unmapped static table legs & corners!)
     hits_to_confirm: 3
     lidar_only_hits_to_confirm: 5
-    min_lidar_displacement_to_confirm: 0.30
+    min_lidar_displacement_to_confirm: 0.20
     turn_displacement_penalty_gain: 0.25
-    min_lidar_speed_to_confirm: 0.20
+    min_lidar_speed_to_confirm: 0.15
     max_confirm_heading_mismatch_rad: 1.15
-    max_tentative_stationary_age_sec: 1.50
+    max_tentative_stationary_age_sec: 3.0
 
     # Strict Occlusion [OCC] & Wall Culling
     min_confirmed_hits_for_occlusion: 8
@@ -122,7 +122,7 @@ pedestrian_tracker_node:
     max_out_of_fov_time_sec: 0.60
     max_occluded_hold_time_sec: 3.00
     static_wall_clearance_m: 0.12
-    min_birth_separation_m: 0.45
+    min_birth_separation_m: 0.6
 
     # LaserScan Raycasting Occlusion & Group Detection
     occlusion_margin_m: 0.25
