@@ -311,16 +311,16 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `jump_dist_c1` | `double` | `0.035` | `[0.0, 0.30]` | Fator angular $c_1$ de Dietmayer para alcances maiores. |
 | `euclidean_cluster_dist` | `double` | `0.16` | `[0.03, 1.0]` m | Distância máxima ponto-a-ponto no modo `euclidean`. |
 | `iepf_split_threshold` | `double` | `0.06` | `[0.01, 0.50]` m | Limiar $\varepsilon_{\text{IEPF}}$ de quebra em quinas. |
-| `wall_line_min_length` | `double` | `0.30` | `[0.10, 3.0]` m | Comprimento mínimo para classificar um segmento retilíneo como parede. |
+| `wall_line_min_length` | `double` | `0.45` | `[0.10, 3.0]` m | Comprimento mínimo para classificar um segmento retilíneo como parede (segmentos menores isolados de $25\text{–}32\text{ cm}$ como pernas frontais de perto são preservados). |
 | `wall_line_max_residual` | `double` | `0.028` | `[0.005, 0.20]` m | RMSE máximo de reta para rejeição de paredes. |
 | `reject_wall_corner_stubs` | `bool` | `true` | — | Descarta abas curtas em quinas de $90^\circ$ de estantes e pilares. |
 | `wall_corner_index_margin` | `int` | `4` | `[1, 20]` | Margem em índices de feixe para detectar contiguidade com parede. |
 | `wall_corner_dist_margin` | `double` | `0.15` | `[0.02, 0.60]` m | Distância espacial máxima até a ponta da parede para rejeitar quina em "L". |
 | `min_cluster_points` | `int` | `3` | `[3, 30]` | Mínimo de feixes por canela (`3` detecta até $\sim 6\text{ m}$; `4–5` é mais conservador). |
-| `max_cluster_points` | `int` | `80` | `[10, 500]` | Máximo de feixes num cluster candidato. |
+| `max_cluster_points` | `int` | `350` | `[10, 800]` | Máximo de feixes num cluster candidato (suporta RPLIDAR S2 `DenseBoost` a $< 1\text{ m}$). |
 | `classifier_method` | `string` | `"geometric_taubin"` | `geometric_taubin \| cnn_1d_onnx \| naive_cluster` | Classificador de candidatos a perna. |
 | `min_leg_width` | `double` | `0.075` | `[0.01, 0.40]` m | Largura mínima da canela/calça. Aumentar ajuda a rejeitar pés finos de cadeiras metálicas (`< 5\text{ cm}`). |
-| `max_leg_width` | `double` | `0.25` | `[0.08, 0.80]` m | Largura máxima de uma perna individual (ou calça larga). |
+| `max_leg_width` | `double` | `0.32` | `[0.08, 0.80]` m | Largura máxima de uma perna individual (ou frente de calça/tênis de perto). |
 | `min_circle_radius` | `double` | `0.025` | `[0.01, 0.30]` m | Raio mínimo no ajuste SVD de Taubin. |
 | `max_circle_radius` | `double` | `0.18` | `[0.05, 0.60]` m | Raio máximo no ajuste de Taubin (rejeita superfícies quase planas). |
 | `max_circle_rmse` | `double` | `0.035` | `[0.005, 0.20]` m | Erro radial máximo admitido no ajuste circular. |
@@ -390,6 +390,18 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `occlusion_margin_m` | `double` | `0.25` | `[0.05, 1.0]` m | Margem radial do *raycasting* para declarar oclusão física. |
 | `max_sensor_range` | `double` | `7.50` | `[1.0, 25.0]` m | Alcance máximo do modelo polar de oclusão. |
 | `enable_group_detection` | `bool` | `true` | — | Ativa detecção de grupos conversacionais F-formation. |
+| `enable_point_cluster_lock` | `bool` | `true` | — | Ativa o módulo *Track-Guided Point-Cluster Lock* na zona pessoal após confirmação da pista. |
+| `lock_as_primary_measurement` | `bool` | `true` | — | `true`: cluster euclidiano da zona pessoal é a medição LiDAR primária (suprime `lidar_detections` internas). `false`: atua apenas como *fallback* quando o detector de pernas falhar. |
+| `lock_personal_zone_radius` | `double` | `0.50` | `[0.20, 1.20]` m | Raio base da zona pessoal circular de captura em torno da predição do SR-EKF. |
+| `lock_uncertainty_expansion_gain` | `double` | `1.0` | `[0.0, 3.0]` | Expansão adaptativa do gate proporcional a $\sigma_{\text{pos}}$ (limitada a $0.85\text{ m}$). |
+| `lock_euclidean_cluster_dist` | `double` | `0.35` | `[0.10, 0.80]` m | Distância euclidiana máxima ponto-a-ponto para conectar as duas pernas/contorno em "U". |
+| `lock_min_points` | `int` | `3` | `[1, 50]` | Mínimo de pontos para manter o *lock* válido (abaixo disso em visada limpa descarta após $K$ scans). |
+| `lock_max_points` | `int` | `500` | `[30, 2000]` | Máximo de pontos (acima disso descarta por provável objeto não-humano/parede). |
+| `lock_max_cluster_diameter` | `double` | `0.85` | `[0.30, 1.50]` m | Diâmetro máximo permitido para o cluster conectado na zona pessoal. |
+| `lock_max_range` | `double` | `8.50` | `[2.0, 20.0]` m | Alcance máximo até o sensor para manter o *lock*. |
+| `lock_invalid_scans_to_discard` | `int` | `2` | `[1, 30]` | Scans consecutivos inválidos (em visada limpa) antes de encerrar a pista. |
+| `lock_pos_std` | `double` | `0.07` | `[0.01, 0.40]` m | Desvio-padrão posicional base do centroide voxelizado ($3\text{ cm}$). |
+| `publish_lock_debug_markers` | `bool` | `true` | — | Publica pontos capturados, anel da zona pessoal e contagem `[pts]` em `/social_perception/lock_markers`. |
 
 ---
 

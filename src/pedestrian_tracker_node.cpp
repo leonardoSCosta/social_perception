@@ -18,6 +18,7 @@
 #include "hri_msgs/msg/group.hpp"
 #include "hri_msgs/msg/ids_list.hpp"
 #include "hri_msgs/msg/ids_match.hpp"
+#include "laser_geometry/laser_geometry.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "people_msgs/msg/people.hpp"
@@ -29,12 +30,15 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "sensor_msgs/point_cloud2_iterator.hpp"
 #include "social_perception/group_detector.hpp"
 #include "social_perception/lidar_pipeline.hpp"
 #include "social_perception/math_utils.hpp"
 #include "social_perception/mht_tracker.hpp"
 #include "social_perception/occlusion_model.hpp"
 #include "social_perception/param_utils.hpp"
+#include "social_perception/point_cluster_locker.hpp"
 #include "social_perception/yolo_body_detector.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
@@ -224,6 +228,54 @@ public:
       this, "enable_group_detection", true,
       "Ativa detector sociologico de F-formations de Kendon (O-Space e p-Space) para grupos conversacionais.");
 
+    PointClusterLockConfig lcfg;
+    lcfg.enabled = declareBoolParam(
+      this, "enable_point_cluster_lock", true,
+      "Ativa Track-Guided Point-Cluster Lock: acompanha o cluster euclidiano na zona pessoal apos confirmar a pista.");
+    lcfg.lock_as_primary_measurement = declareBoolParam(
+      this, "lock_as_primary_measurement", true,
+      "Se true, o cluster da zona pessoal assume como medicao LiDAR primaria (suprimindo lidar_detections internas). Se false, atua apenas como fallback.");
+    lcfg.personal_zone_radius_m = declareDoubleParam(
+      this, "lock_personal_zone_radius", 0.50,
+      "Raio base (m) da zona pessoal circular em torno da predicao do SR-EKF usada para capturar os pontos da pessoa locked.",
+      0.20, 1.20);
+    lcfg.uncertainty_expansion_gain = declareDoubleParam(
+      this, "lock_uncertainty_expansion_gain", 1.0,
+      "Ganho multiplicador sobre sigma_pos do SR-EKF para expandir temporariamente o raio de captura ao recuperar de oclusao.",
+      0.0, 3.0);
+    lcfg.euclidean_cluster_dist_m = declareDoubleParam(
+      this, "lock_euclidean_cluster_dist", 0.35,
+      "Distancia euclidiana maxima (m) ponto-a-ponto para conectar as duas pernas/contorno em U dentro da zona pessoal.",
+      0.10, 0.80);
+    lcfg.min_points = declareIntParam(
+      this, "lock_min_points", 3,
+      "Numero minimo de pontos no cluster locked para considera-lo valido (abaixo disso em visada limpa indica distancia > 8m).",
+      1, 50);
+    lcfg.max_points = declareIntParam(
+      this, "lock_max_points", 500,
+      "Numero maximo de pontos no cluster locked (acima disso provavelmente nao e uma pessoa e descarta o track).",
+      30, 2000);
+    lcfg.max_cluster_diameter_m = declareDoubleParam(
+      this, "lock_max_cluster_diameter", 0.85,
+      "Diametro fisico maximo (m) aceito para o cluster euclidiano de uma pessoa locked.",
+      0.30, 1.50);
+    lcfg.max_lock_range_m = declareDoubleParam(
+      this, "lock_max_range", 8.50,
+      "Alcance maximo (m) do sensor para manter o modo Point-Cluster Lock ativo.",
+      2.0, 20.0);
+    lcfg.invalid_scans_to_discard = declareIntParam(
+      this, "lock_invalid_scans_to_discard", 2,
+      "Scans consecutivos fora da faixa [lock_min_points, lock_max_points] em visada limpa antes de descartar o track.",
+      1, 30);
+    lcfg.lock_pos_std_m = declareDoubleParam(
+      this, "lock_pos_std", 0.07,
+      "Desvio-padrao posicional base (m) atribuido ao centroide voxelizado do Point-Cluster Lock.",
+      0.01, 0.40);
+    publish_lock_debug_markers_ = declareBoolParam(
+      this, "publish_lock_debug_markers", true,
+      "Publica pontos capturados, anel da zona pessoal e contagem [pts] em /social_perception/lock_markers.");
+    point_locker_.setConfig(lcfg);
+
     param_cb_handle_ = this->add_on_set_parameters_callback(
       std::bind(&PedestrianTrackerNode::onParametersChanged, this, std::placeholders::_1));
 
@@ -241,15 +293,23 @@ public:
       "/social_perception/groups", 10);
     marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
       "/social_perception/markers", 10);
+    lock_marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
+      "/social_perception/lock_markers", 10);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       odom_topic_, rclcpp::SensorDataQoS(),
       [this](const nav_msgs::msg::Odometry::SharedPtr msg) {
+        const double vx = msg->twist.twist.linear.x;
+        const double vy = msg->twist.twist.linear.y;
         const double wz = msg->twist.twist.angular.z;
+        std::lock_guard<std::mutex> lock(tracker_mutex_);
+        if (std::isfinite(vx) && std::isfinite(vy)) {
+          robot_linear_speed_ = std::hypot(vx, vy);
+        }
         if (std::isfinite(wz)) {
-          std::lock_guard<std::mutex> lock(tracker_mutex_);
-          tracker_.setRobotAngularSpeed(std::abs(wz));
+          robot_angular_speed_ = std::abs(wz);
+          tracker_.setRobotAngularSpeed(robot_angular_speed_);
         }
       });
 
@@ -333,6 +393,7 @@ private:
     std::lock_guard<std::mutex> lock(tracker_mutex_);
     MhtTrackerConfig tcfg = tracker_.getConfig();
     OcclusionConfig ocfg = occlusion_model_.getConfig();
+    PointClusterLockConfig lcfg = point_locker_.getConfig();
 
     for (const auto & p : params) {
       const auto & name = p.get_name();
@@ -391,11 +452,36 @@ private:
         ocfg.occlusion_margin_m = p.as_double();
       } else if (name == "max_sensor_range") {
         ocfg.max_sensor_range = p.as_double();
+      } else if (name == "enable_point_cluster_lock") {
+        lcfg.enabled = p.as_bool();
+      } else if (name == "lock_as_primary_measurement") {
+        lcfg.lock_as_primary_measurement = p.as_bool();
+      } else if (name == "lock_personal_zone_radius") {
+        lcfg.personal_zone_radius_m = p.as_double();
+      } else if (name == "lock_uncertainty_expansion_gain") {
+        lcfg.uncertainty_expansion_gain = p.as_double();
+      } else if (name == "lock_euclidean_cluster_dist") {
+        lcfg.euclidean_cluster_dist_m = p.as_double();
+      } else if (name == "lock_min_points") {
+        lcfg.min_points = static_cast<int>(p.as_int());
+      } else if (name == "lock_max_points") {
+        lcfg.max_points = static_cast<int>(p.as_int());
+      } else if (name == "lock_max_cluster_diameter") {
+        lcfg.max_cluster_diameter_m = p.as_double();
+      } else if (name == "lock_max_range") {
+        lcfg.max_lock_range_m = p.as_double();
+      } else if (name == "lock_invalid_scans_to_discard") {
+        lcfg.invalid_scans_to_discard = static_cast<int>(p.as_int());
+      } else if (name == "lock_pos_std") {
+        lcfg.lock_pos_std_m = p.as_double();
+      } else if (name == "publish_lock_debug_markers") {
+        publish_lock_debug_markers_ = p.as_bool();
       }
     }
 
     tracker_.setConfig(tcfg);
     occlusion_model_.setConfig(ocfg);
+    point_locker_.setConfig(lcfg);
     return res;
   }
 
@@ -462,10 +548,11 @@ private:
 
   void onScan(const sensor_msgs::msg::LaserScan::SharedPtr scan)
   {
+    const rclcpp::Time scan_stamp(scan->header.stamp);
     Eigen::Isometry2d target_to_sensor = Eigen::Isometry2d::Identity();
+    Eigen::Vector2d sensor_origin_target = Eigen::Vector2d::Zero();
     if (scan->header.frame_id != target_frame_) {
       try {
-        const rclcpp::Time scan_stamp(scan->header.stamp);
         geometry_msgs::msg::TransformStamped tf_msg;
         if (scan_stamp.nanoseconds() > 0 &&
             tf_buffer_->canTransform(
@@ -480,14 +567,118 @@ private:
         target_to_sensor.translate(Eigen::Vector2d(
           tf_msg.transform.translation.x, tf_msg.transform.translation.y));
         target_to_sensor.rotate(Eigen::Rotation2Dd(yaw));
+
+        const Eigen::Isometry2d sensor_to_target = target_to_sensor.inverse();
+        sensor_origin_target = sensor_to_target.translation();
       } catch (const tf2::TransformException &) {
         return;
       }
     }
 
-    std::lock_guard<std::mutex> lock(tracker_mutex_);
-    occlusion_model_.updateScan(
-      scan->ranges, scan->angle_min, scan->angle_max, scan->angle_increment, target_to_sensor);
+    // Project scan points into target_frame_ for PointClusterLocker
+    std::vector<LaserPoint2D> scan_pts_target;
+    {
+      sensor_msgs::msg::PointCloud2 cloud;
+      const int channels =
+        laser_geometry::channel_option::Index | laser_geometry::channel_option::Distance;
+      try {
+        sensor_msgs::msg::LaserScan scan_copy = *scan;
+        if (!tf_buffer_->canTransform(target_frame_, scan->header.frame_id, scan_stamp)) {
+          const auto tf_latest =
+            tf_buffer_->lookupTransform(target_frame_, scan->header.frame_id, tf2::TimePointZero);
+          scan_copy.header.stamp = tf_latest.header.stamp;
+          scan_copy.time_increment = 0.0f;
+        } else if (scan->ranges.size() > 1 && scan->time_increment > 0.0f) {
+          const double dur =
+            static_cast<double>(scan->ranges.size() - 1) * static_cast<double>(scan->time_increment);
+          const rclcpp::Time end_stamp = scan_stamp + rclcpp::Duration::from_seconds(dur);
+          if (!tf_buffer_->canTransform(target_frame_, scan->header.frame_id, end_stamp)) {
+            scan_copy.time_increment = 0.0f;
+          }
+        }
+        projector_.transformLaserScanToPointCloud(
+          target_frame_, scan_copy, cloud, *tf_buffer_, 15.0, channels);
+        if (cloud.width * cloud.height > 0) {
+          scan_pts_target.reserve(cloud.width * cloud.height);
+          sensor_msgs::PointCloud2ConstIterator<float> iter_x(cloud, "x");
+          sensor_msgs::PointCloud2ConstIterator<float> iter_y(cloud, "y");
+          sensor_msgs::PointCloud2ConstIterator<int32_t> iter_idx(cloud, "index");
+          for (; iter_x != iter_x.end(); ++iter_x, ++iter_y, ++iter_idx) {
+            const int idx = *iter_idx;
+            if (idx < 0 || static_cast<size_t>(idx) >= scan->ranges.size()) {
+              continue;
+            }
+            const double raw_r = static_cast<double>(scan->ranges[static_cast<size_t>(idx)]);
+            const double px = static_cast<double>(*iter_x);
+            const double py = static_cast<double>(*iter_y);
+            if (!std::isfinite(raw_r) || !std::isfinite(px) || !std::isfinite(py)) {
+              continue;
+            }
+            const double angle =
+              scan->angle_min + static_cast<double>(idx) * scan->angle_increment;
+            scan_pts_target.push_back({px, py, raw_r, angle, idx});
+          }
+        }
+      } catch (const tf2::TransformException &) {
+      }
+    }
+
+    nav_msgs::msg::OccupancyGrid::SharedPtr map_hold, keepout_hold;
+    std::vector<OccupancyMapView> static_views;
+    const PointClusterLockConfig lcfg_snap = point_locker_.getConfig();
+    if (lcfg_snap.enabled) {
+      buildStaticMapViews(scan_stamp, map_hold, keepout_hold, static_views);
+    }
+
+    std::vector<LockClusterResult> lock_results_to_pub;
+    bool should_pub_lock_markers = false;
+    {
+      std::lock_guard<std::mutex> lock(tracker_mutex_);
+      occlusion_model_.updateScan(
+        scan->ranges, scan->angle_min, scan->angle_max, scan->angle_increment, target_to_sensor);
+
+      latest_scan_pts_ = std::move(scan_pts_target);
+      latest_scan_origin_ = sensor_origin_target;
+      latest_scan_stamp_sec_ = scan_stamp.seconds();
+
+      const auto & lcfg = point_locker_.getConfig();
+      if (lcfg.enabled && lcfg.lock_as_primary_measurement) {
+        const double ts_sec = (scan_stamp.nanoseconds() > 0) ? scan_stamp.seconds() : this->now().seconds();
+        tracker_.predict(ts_sec);
+        const auto targets = tracker_.getLockedTrackTargets();
+        if (!targets.empty() && !latest_scan_pts_.empty()) {
+          EgoMotionState ego;
+          ego.linear_speed = robot_linear_speed_;
+          ego.angular_speed = robot_angular_speed_;
+          ego.sensor_origin_target = latest_scan_origin_;
+
+          lock_results_to_pub = point_locker_.extractLockedClusters(
+            latest_scan_pts_, targets, static_views, ego);
+          last_lock_handled_ids_ = tracker_.applyPointClusterLockResults(
+            ts_sec, lock_results_to_pub, lcfg.invalid_scans_to_discard,
+            false, &occlusion_model_, static_views);
+          last_lock_stamp_sec_ = ts_sec;
+          last_lock_gates_.clear();
+          for (const auto & lr : lock_results_to_pub) {
+            if (lr.status == LockClusterStatus::kValid) {
+              last_lock_gates_.push_back({lr.centroid, lr.effective_gate_radius_m});
+            }
+          }
+          should_pub_lock_markers = publish_lock_debug_markers_;
+        } else {
+          last_lock_handled_ids_.clear();
+          last_lock_gates_.clear();
+          should_pub_lock_markers = publish_lock_debug_markers_;
+        }
+      }
+    }
+
+    if (should_pub_lock_markers) {
+      std_msgs::msg::Header h;
+      h.stamp = scan->header.stamp;
+      h.frame_id = target_frame_;
+      publishLockMarkers(h, lock_results_to_pub);
+    }
   }
 
   std::optional<double> sampleRgbdAlignedDepthMeters(
@@ -645,8 +836,61 @@ private:
     std::vector<OccupancyMapView> static_views;
     buildStaticMapViews(stamp, map_hold, keepout_hold, static_views);
 
-    std::lock_guard<std::mutex> lock(tracker_mutex_);
-    tracker_.processMeasurements(stamp.seconds(), batch, &occlusion_model_, static_views);
+    std::vector<LockClusterResult> fallback_lock_results;
+    bool pub_fallback_markers = false;
+    const double det_ts = stamp.seconds();
+
+    {
+      std::lock_guard<std::mutex> lock(tracker_mutex_);
+      const auto & lcfg = point_locker_.getConfig();
+
+      if (lcfg.enabled && lcfg.lock_as_primary_measurement) {
+        const bool same_scan_cycle = (std::abs(det_ts - last_lock_stamp_sec_) < 0.08);
+        if (same_scan_cycle && !last_lock_gates_.empty()) {
+          batch.erase(
+            std::remove_if(
+              batch.begin(), batch.end(),
+              [this](const MultiModalMeasurement & m) {
+                for (const auto & gate : last_lock_gates_) {
+                  if ((m.position - gate.first).norm() <= gate.second) {
+                    return true;
+                  }
+                }
+                return false;
+              }),
+            batch.end());
+        }
+        tracker_.processMeasurements(
+          det_ts, batch, &occlusion_model_, static_views,
+          same_scan_cycle ? &last_lock_handled_ids_ : nullptr);
+      } else {
+        tracker_.processMeasurements(det_ts, batch, &occlusion_model_, static_views);
+
+        if (lcfg.enabled && !lcfg.lock_as_primary_measurement && !latest_scan_pts_.empty()) {
+          const auto targets = tracker_.getLockedTrackTargets();
+          if (!targets.empty()) {
+            EgoMotionState ego;
+            ego.linear_speed = robot_linear_speed_;
+            ego.angular_speed = robot_angular_speed_;
+            ego.sensor_origin_target = latest_scan_origin_;
+
+            fallback_lock_results = point_locker_.extractLockedClusters(
+              latest_scan_pts_, targets, static_views, ego);
+            tracker_.applyPointClusterLockResults(
+              det_ts, fallback_lock_results, lcfg.invalid_scans_to_discard,
+              true, &occlusion_model_, static_views);
+            pub_fallback_markers = publish_lock_debug_markers_;
+          }
+        }
+      }
+    }
+
+    if (pub_fallback_markers) {
+      std_msgs::msg::Header h;
+      h.stamp = stamp;
+      h.frame_id = target_frame_;
+      publishLockMarkers(h, fallback_lock_results);
+    }
   }
 
   void collectAndFuseLibHri(
@@ -1080,6 +1324,111 @@ private:
     marker_pub_->publish(ma);
   }
 
+  void publishLockMarkers(
+    const std_msgs::msg::Header & header,
+    const std::vector<LockClusterResult> & results)
+  {
+    visualization_msgs::msg::MarkerArray ma;
+    visualization_msgs::msg::Marker clear;
+    clear.header = header;
+    clear.action = visualization_msgs::msg::Marker::DELETEALL;
+    ma.markers.push_back(clear);
+
+    for (size_t idx = 0; idx < results.size(); ++idx) {
+      const auto & res = results[idx];
+      // Deterministic per-track color palette
+      const float hue = static_cast<float>((res.track_id * 137U) % 360U) / 60.0f;
+      const float c = 0.90f;
+      const float x = c * (1.0f - std::abs(std::fmod(hue, 2.0f) - 1.0f));
+      float r = 0.2f, g = 0.9f, b = 0.4f;
+      if (hue < 1.0f) { r = c; g = x; b = 0.1f; }
+      else if (hue < 2.0f) { r = x; g = c; b = 0.1f; }
+      else if (hue < 3.0f) { r = 0.1f; g = c; b = x; }
+      else if (hue < 4.0f) { r = 0.1f; g = x; b = c; }
+      else if (hue < 5.0f) { r = x; g = 0.1f; b = c; }
+      else { r = c; g = 0.1f; b = x; }
+
+      if (!res.cluster_points.empty()) {
+        visualization_msgs::msg::Marker pts;
+        pts.header = header;
+        pts.ns = "locked_cluster_points";
+        pts.id = static_cast<int>(res.track_id);
+        pts.type = visualization_msgs::msg::Marker::SPHERE_LIST;
+        pts.action = visualization_msgs::msg::Marker::ADD;
+        pts.pose.orientation.w = 1.0;
+        pts.scale.x = 0.04;
+        pts.scale.y = 0.04;
+        pts.scale.z = 0.04;
+        pts.color.r = (res.status == LockClusterStatus::kValid) ? r : 1.0f;
+        pts.color.g = (res.status == LockClusterStatus::kValid) ? g : 0.2f;
+        pts.color.b = (res.status == LockClusterStatus::kValid) ? b : 0.2f;
+        pts.color.a = 0.95f;
+        pts.lifetime = rclcpp::Duration::from_seconds(0.25);
+        pts.points.reserve(res.cluster_points.size());
+        for (const auto & p : res.cluster_points) {
+          geometry_msgs::msg::Point gp;
+          gp.x = p.x();
+          gp.y = p.y();
+          gp.z = 0.22;
+          pts.points.push_back(gp);
+        }
+        ma.markers.push_back(pts);
+      }
+
+      if (res.status == LockClusterStatus::kValid) {
+        visualization_msgs::msg::Marker ring;
+        ring.header = header;
+        ring.ns = "locked_personal_gate";
+        ring.id = static_cast<int>(res.track_id);
+        ring.type = visualization_msgs::msg::Marker::LINE_STRIP;
+        ring.action = visualization_msgs::msg::Marker::ADD;
+        ring.pose.orientation.w = 1.0;
+        ring.scale.x = 0.02;
+        ring.color.r = r;
+        ring.color.g = g;
+        ring.color.b = b;
+        ring.color.a = 0.70f;
+        ring.lifetime = rclcpp::Duration::from_seconds(0.25);
+        constexpr int kRingPts = 24;
+        ring.points.reserve(kRingPts + 1);
+        for (int k = 0; k <= kRingPts; ++k) {
+          const double th = (2.0 * M_PI * static_cast<double>(k)) / static_cast<double>(kRingPts);
+          geometry_msgs::msg::Point gp;
+          gp.x = res.centroid.x() + res.effective_gate_radius_m * std::cos(th);
+          gp.y = res.centroid.y() + res.effective_gate_radius_m * std::sin(th);
+          gp.z = 0.04;
+          ring.points.push_back(gp);
+        }
+        ma.markers.push_back(ring);
+
+        visualization_msgs::msg::Marker txt;
+        txt.header = header;
+        txt.ns = "locked_cluster_labels";
+        txt.id = static_cast<int>(res.track_id);
+        txt.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+        txt.action = visualization_msgs::msg::Marker::ADD;
+        txt.pose.position.x = res.centroid.x();
+        txt.pose.position.y = res.centroid.y();
+        txt.pose.position.z = 0.40;
+        txt.pose.orientation.w = 1.0;
+        txt.scale.z = 0.14;
+        txt.color.r = r;
+        txt.color.g = g;
+        txt.color.b = b;
+        txt.color.a = 0.95f;
+        char buf[64];
+        std::snprintf(
+          buf, sizeof(buf), "LOCK %s [%d pts]",
+          res.name.c_str(), res.raw_point_count);
+        txt.text = buf;
+        txt.lifetime = rclcpp::Duration::from_seconds(0.25);
+        ma.markers.push_back(txt);
+      }
+    }
+
+    lock_marker_pub_->publish(ma);
+  }
+
   void publishDiagnostics(double cycle_ms, size_t num_tracks, size_t num_hyp)
   {
     diagnostic_msgs::msg::DiagnosticArray arr;
@@ -1125,6 +1474,17 @@ private:
   MultiModalMhtTracker tracker_;
   LaserOcclusionModel occlusion_model_;
   GroupDetector group_detector_;
+  PointClusterLocker point_locker_;
+  laser_geometry::LaserProjection projector_;
+  bool publish_lock_debug_markers_ = true;
+  double robot_linear_speed_ = 0.0;
+  double robot_angular_speed_ = 0.0;
+  std::vector<LaserPoint2D> latest_scan_pts_;
+  Eigen::Vector2d latest_scan_origin_ = Eigen::Vector2d::Zero();
+  double latest_scan_stamp_sec_ = -1.0;
+  double last_lock_stamp_sec_ = -1.0;
+  std::unordered_set<uint64_t> last_lock_handled_ids_;
+  std::vector<std::pair<Eigen::Vector2d, double>> last_lock_gates_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_handle_;
 
   std::mutex map_mutex_;
@@ -1155,6 +1515,7 @@ private:
   rclcpp::Publisher<hri_msgs::msg::IdsList>::SharedPtr groups_tracked_pub_;
   rclcpp::Publisher<hri_msgs::msg::Group>::SharedPtr group_detail_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr lock_marker_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::TimerBase::SharedPtr cycle_timer_;
 

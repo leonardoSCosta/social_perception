@@ -135,6 +135,7 @@ def main() -> int:
         "/social_perception/body_markers:=/bag_recorded/body_markers",
         "/social_perception/body_detections_image:=/bag_recorded/body_detections_image",
         "/social_perception/markers:=/bag_recorded/markers",
+        "/social_perception/lock_markers:=/bag_recorded/lock_markers",
         "/social_perception/groups:=/bag_recorded/groups",
         "/humans/bodies/tracked:=/bag_recorded/humans/bodies/tracked",
         "/humans/persons/tracked:=/bag_recorded/humans/persons/tracked",

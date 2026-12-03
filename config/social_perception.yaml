@@ -20,18 +20,18 @@ lidar_leg_detector_node:
     jump_dist_c1: 0.035
     euclidean_cluster_dist: 0.16
     iepf_split_threshold: 0.06
-    wall_line_min_length: 0.30
+    wall_line_min_length: 0.45
     wall_line_max_residual: 0.028
     reject_wall_corner_stubs: true
     wall_corner_index_margin: 4
     wall_corner_dist_margin: 0.15
     min_cluster_points: 3
-    max_cluster_points: 80
+    max_cluster_points: 350
 
     # Configurable Classifier: "geometric_taubin" | "cnn_1d_onnx" (upo_laser_people_detector style) | "naive_cluster"
     classifier_method: "geometric_taubin"
     min_leg_width: 0.075
-    max_leg_width: 0.25
+    max_leg_width: 0.32
     min_circle_radius: 0.025
     max_circle_radius: 0.18
     max_circle_rmse: 0.035
@@ -128,3 +128,17 @@ pedestrian_tracker_node:
     occlusion_margin_m: 0.25
     max_sensor_range: 7.50
     enable_group_detection: true
+
+    # Track-Guided Point-Cluster Lock (locks onto local Euclidean points inside personal zone once Confirmed)
+    enable_point_cluster_lock: true
+    lock_as_primary_measurement: true
+    lock_personal_zone_radius: 0.50
+    lock_uncertainty_expansion_gain: 1.0
+    lock_euclidean_cluster_dist: 0.35
+    lock_min_points: 3
+    lock_max_points: 500
+    lock_max_cluster_diameter: 0.85
+    lock_max_range: 10.0
+    lock_invalid_scans_to_discard: 20
+    lock_pos_std: 0.07
+    publish_lock_debug_markers: true

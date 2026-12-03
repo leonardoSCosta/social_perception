@@ -7,11 +7,13 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "social_perception/kalman_models.hpp"
 #include "social_perception/lidar_pipeline.hpp"
 #include "social_perception/occlusion_model.hpp"
+#include "social_perception/point_cluster_locker.hpp"
 
 namespace social_perception
 {
@@ -156,6 +158,27 @@ public:
     double timestamp_sec,
     const std::vector<MultiModalMeasurement> & measurements,
     const LaserOcclusionModel * occlusion_model = nullptr,
+    const std::vector<OccupancyMapView> & static_maps = {},
+    const std::unordered_set<uint64_t> * externally_handled_track_ids = nullptr);
+
+  /**
+   * @brief Retrieve Confirmed / Occluded tracks from the best hypothesis world as
+   * spatial targets for Track-Guided Point-Cluster Locking.
+   */
+  std::vector<LockTrackTarget> getLockedTrackTargets() const;
+
+  /**
+   * @brief Apply PointClusterLocker measurements and cardinality rules to Confirmed/Occluded tracks.
+   * When only_for_missed_tracks is true (Fallback mode), only tracks that missed detection in
+   * the current scan are updated/checked.
+   * Returns track IDs that were updated or handled by the lock in this scan.
+   */
+  std::unordered_set<uint64_t> applyPointClusterLockResults(
+    double timestamp_sec,
+    const std::vector<LockClusterResult> & results,
+    int invalid_scans_to_discard,
+    bool only_for_missed_tracks,
+    const LaserOcclusionModel * occlusion_model = nullptr,
     const std::vector<OccupancyMapView> & static_maps = {});
 
   /**
@@ -187,6 +210,7 @@ private:
 
     int total_hits = 1;
     int consecutive_misses = 0;
+    int consecutive_invalid_lock_scans = 0;
     bool seen_lidar = false;
     bool seen_vision = false;
 

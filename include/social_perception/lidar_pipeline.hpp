@@ -100,18 +100,18 @@ struct LidarPipelineConfig
   double jump_dist_c1 = 0.035;       // Proportional jump factor
   double euclidean_cluster_dist = 0.16;
   double iepf_split_threshold = 0.06;
-  double wall_line_min_length = 0.30;
+  double wall_line_min_length = 0.45;
   double wall_line_max_residual = 0.028;
   bool reject_wall_corner_stubs = true;
   int wall_corner_index_margin = 4;
   double wall_corner_dist_margin = 0.15;
   int min_cluster_points = 3;
-  int max_cluster_points = 80;
+  int max_cluster_points = 350;
 
   // Classification (20cm shin/ankle height, plus optional Gazebo cylinder mode)
   ClassifierMethod classifier_method = ClassifierMethod::kGeometricTaubin;
   double min_leg_width = 0.035;
-  double max_leg_width = 0.25;
+  double max_leg_width = 0.32;
   double min_circle_radius = 0.025;
   double max_circle_radius = 0.18;
   double max_circle_rmse = 0.035;
@@ -189,6 +189,19 @@ public:
     std::vector<LegClusterCandidate> * debug_clusters = nullptr,
     const EgoMotionState * optional_ego_motion = nullptr);
 
+  /**
+   * @brief Filter out long flat walls (IEPF), L-corner stubs, and static map / keepout points,
+   * returning surviving foreground 2D points (reused by PointClusterLocker).
+   */
+  std::vector<Eigen::Vector2d> extractForegroundPoints(
+    const std::vector<LaserPoint2D> & valid_pts,
+    const std::vector<OccupancyMapView> & static_maps = {}) const;
+
+  Eigen::Matrix2d computeEgoMotionAwareCovariance(
+    const Eigen::Vector2d & pos_target,
+    double base_std,
+    const EgoMotionState & ego_motion) const noexcept;
+
 private:
   struct RejectedWallSegment
   {
@@ -210,11 +223,6 @@ private:
   bool isClusterOnStaticMap(
     const std::vector<LaserPoint2D> & subseg,
     const std::vector<OccupancyMapView> & static_maps) const noexcept;
-
-  Eigen::Matrix2d computeEgoMotionAwareCovariance(
-    const Eigen::Vector2d & pos_target,
-    double base_std,
-    const EgoMotionState & ego_motion) const noexcept;
 
   LegClusterCandidate evaluateCluster(
     const std::vector<LaserPoint2D> & pts,

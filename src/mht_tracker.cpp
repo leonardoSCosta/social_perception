@@ -349,7 +349,8 @@ void MultiModalMhtTracker::processMeasurements(
   double timestamp_sec,
   const std::vector<MultiModalMeasurement> & measurements,
   const LaserOcclusionModel * occlusion_model,
-  const std::vector<OccupancyMapView> & static_maps)
+  const std::vector<OccupancyMapView> & static_maps,
+  const std::unordered_set<uint64_t> * externally_handled_track_ids)
 {
   if (!std::isfinite(timestamp_sec)) {
     return;
@@ -388,6 +389,14 @@ void MultiModalMhtTracker::processMeasurements(
 
     for (int i = 0; i < T; ++i) {
       const auto & trk = world.tracks[static_cast<size_t>(i)];
+      const bool ext_handled =
+        (externally_handled_track_ids != nullptr) &&
+        (externally_handled_track_ids->find(trk.track_id) != externally_handled_track_ids->end());
+
+      if (ext_handled) {
+        cost_mat(i, M + i) = 0.0;
+        continue;
+      }
 
       double miss_nll = 0.25;
       if (is_lidar_batch) {
@@ -461,10 +470,16 @@ void MultiModalMhtTracker::processMeasurements(
 
       for (int i = 0; i < T; ++i) {
         TrackHypothesisState trk_copy = world.tracks[static_cast<size_t>(i)];
+        const bool ext_handled =
+          (externally_handled_track_ids != nullptr) &&
+          (externally_handled_track_ids->find(trk_copy.track_id) !=
+           externally_handled_track_ids->end());
         const int col = sol.row_to_col[static_cast<size_t>(i)];
         int hist_token = -1;
 
-        if (col >= 0 && col < M) {
+        if (ext_handled) {
+          // Already updated/handled by PointClusterLocker in this scan
+        } else if (col >= 0 && col < M) {
           meas_used[static_cast<size_t>(col)] = true;
           hist_token = col;
           updateTrackWithMeasurement(
@@ -643,6 +658,123 @@ std::vector<TrackedPedestrian> MultiModalMhtTracker::getActiveTracks() const
   }
 
   return out;
+}
+
+std::vector<LockTrackTarget> MultiModalMhtTracker::getLockedTrackTargets() const
+{
+  std::vector<LockTrackTarget> targets;
+  if (worlds_.empty()) {
+    return targets;
+  }
+
+  const auto & best_world = worlds_.front();
+  targets.reserve(best_world.tracks.size());
+  for (const auto & t : best_world.tracks) {
+    if (t.status != TrackStatus::kConfirmed && t.status != TrackStatus::kOccluded) {
+      continue;
+    }
+    const Eigen::Matrix4d cov = t.filter.covariance();
+    const double pos_var = std::max(1e-4, 0.5 * (cov(0, 0) + cov(1, 1)));
+    LockTrackTarget tgt;
+    tgt.track_id = t.track_id;
+    tgt.name = !t.hri_person_id.empty() ? t.hri_person_id : t.name;
+    tgt.predicted_pos = t.filter.position();
+    tgt.pos_std = std::sqrt(pos_var);
+    targets.push_back(std::move(tgt));
+  }
+  return targets;
+}
+
+std::unordered_set<uint64_t> MultiModalMhtTracker::applyPointClusterLockResults(
+  double timestamp_sec,
+  const std::vector<LockClusterResult> & results,
+  int invalid_scans_to_discard,
+  bool only_for_missed_tracks,
+  const LaserOcclusionModel * occlusion_model,
+  const std::vector<OccupancyMapView> & static_maps)
+{
+  std::unordered_set<uint64_t> handled_ids;
+  if (!std::isfinite(timestamp_sec) || results.empty()) {
+    return handled_ids;
+  }
+
+  const int discard_thresh = std::max(1, invalid_scans_to_discard);
+  std::unordered_map<uint64_t, const LockClusterResult *> by_id;
+  by_id.reserve(results.size());
+  for (const auto & r : results) {
+    by_id[r.track_id] = &r;
+  }
+
+  for (auto & w : worlds_) {
+    for (auto & trk : w.tracks) {
+      if (trk.status != TrackStatus::kConfirmed && trk.status != TrackStatus::kOccluded) {
+        continue;
+      }
+      auto it = by_id.find(trk.track_id);
+      if (it == by_id.end()) {
+        continue;
+      }
+      if (only_for_missed_tracks && trk.consecutive_misses == 0) {
+        // Fallback mode: track already matched a primary lidar_detection in this scan
+        trk.consecutive_invalid_lock_scans = 0;
+        continue;
+      }
+
+      const LockClusterResult & res = *(it->second);
+      handled_ids.insert(trk.track_id);
+
+      if (res.status == LockClusterStatus::kValid) {
+        MultiModalMeasurement meas;
+        meas.source = ModalitySource::kLidar;
+        meas.is_polar = false;
+        meas.position = res.centroid;
+        meas.covariance = res.covariance;
+        meas.confidence = 0.85;
+        meas.is_paired_legs = true;
+        updateTrackWithMeasurement(trk, meas, timestamp_sec);
+        trk.consecutive_invalid_lock_scans = 0;
+      } else if (res.status == LockClusterStatus::kTooManyPointsOrWide) {
+        ++trk.consecutive_invalid_lock_scans;
+        if (trk.consecutive_invalid_lock_scans >= discard_thresh) {
+          trk.status = TrackStatus::kDeleted;
+        } else if (!only_for_missed_tracks) {
+          applyMissedDetection(trk, VisibilityState::kVisible, timestamp_sec);
+        }
+      } else {  // kTooFewPoints
+        VisibilityState vis = VisibilityState::kVisible;
+        if (occlusion_model && occlusion_model->hasScan()) {
+          vis = occlusion_model->checkVisibility(trk.filter.position());
+        }
+        if (vis == VisibilityState::kOccluded) {
+          trk.consecutive_invalid_lock_scans = 0;
+          if (!only_for_missed_tracks) {
+            applyMissedDetection(trk, VisibilityState::kOccluded, timestamp_sec);
+          }
+        } else {
+          ++trk.consecutive_invalid_lock_scans;
+          if (trk.consecutive_invalid_lock_scans >= discard_thresh) {
+            trk.status = TrackStatus::kDeleted;
+          } else if (!only_for_missed_tracks) {
+            applyMissedDetection(trk, vis, timestamp_sec);
+          }
+        }
+      }
+
+      if ((trk.status == TrackStatus::kOccluded || trk.status == TrackStatus::kTentative) &&
+          isPositionInsideStaticWall(trk.filter.position(), static_maps))
+      {
+        trk.status = TrackStatus::kDeleted;
+      }
+    }
+
+    w.tracks.erase(
+      std::remove_if(
+        w.tracks.begin(), w.tracks.end(),
+        [](const TrackHypothesisState & t) { return t.status == TrackStatus::kDeleted; }),
+      w.tracks.end());
+  }
+
+  return handled_ids;
 }
 
 }  // namespace social_perception

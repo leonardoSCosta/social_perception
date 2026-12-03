@@ -477,7 +477,13 @@ double LidarDetectionPipeline::scoreGeometricTaubin(const LegClusterCandidate & 
       const double rmse_ratio = cand.circle_rmse / std::max(1e-4, config_.max_circle_rmse);
       circle_score = std::clamp(1.0 - 0.5 * rmse_ratio, 0.5, 1.0);
     } else if (cand.fitted_radius > eff_max_r * 2.2 && cand.width > 0.16) {
-      return 0.10;
+      // Close-range frontal shin/shoe profiles (~25-32cm, ~140 pts) look nearly flat:
+      // accept if strictly detached from background on BOTH edges, otherwise suppress.
+      if (cand.boundary_jump_score >= 0.99 && cand.width <= eff_max_w) {
+        circle_score = 0.55;
+      } else {
+        return 0.10;
+      }
     }
   }
 
@@ -735,6 +741,73 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::processDeskewedPoints(
 
   // Stage 4: Leg Pairing & Ego-Motion Aware Covariance
   return pairLegCandidates(leg_candidates, ego_motion);
+}
+
+std::vector<Eigen::Vector2d> LidarDetectionPipeline::extractForegroundPoints(
+  const std::vector<LaserPoint2D> & valid_pts,
+  const std::vector<OccupancyMapView> & static_maps) const
+{
+  std::vector<Eigen::Vector2d> fg_pts;
+  if (valid_pts.empty()) {
+    return fg_pts;
+  }
+
+  std::vector<std::vector<LaserPoint2D>> raw_segments;
+  std::vector<LaserPoint2D> current;
+  current.push_back(valid_pts.front());
+
+  for (size_t i = 1; i < valid_pts.size(); ++i) {
+    const auto & prev = valid_pts[i - 1];
+    const auto & curr = valid_pts[i];
+    const double dist = std::hypot(curr.x - prev.x, curr.y - prev.y);
+    const int idx_gap = std::abs(curr.scan_index - prev.scan_index);
+    const double threshold =
+      config_.jump_dist_c0 + config_.jump_dist_c1 * std::min(prev.range, curr.range);
+
+    if (dist <= threshold && idx_gap <= 2) {
+      current.push_back(curr);
+    } else {
+      raw_segments.push_back(std::move(current));
+      current.clear();
+      current.push_back(curr);
+    }
+  }
+  if (!current.empty()) {
+    raw_segments.push_back(std::move(current));
+  }
+
+  std::vector<std::vector<LaserPoint2D>> non_wall_segments;
+  std::vector<RejectedWallSegment> rejected_walls;
+  for (const auto & seg : raw_segments) {
+    if (seg.size() < 3) {
+      // Preserve sparse 1-2 point clusters at long range (4-8m) for PointClusterLocker
+      non_wall_segments.push_back(seg);
+      continue;
+    }
+    splitIepfRecursive(seg, 0, seg.size() - 1, non_wall_segments, rejected_walls);
+  }
+
+  fg_pts.reserve(valid_pts.size());
+  for (const auto & seg : non_wall_segments) {
+    if (isAttachedToRejectedWall(seg, rejected_walls)) {
+      continue;
+    }
+    for (const auto & pt : seg) {
+      const Eigen::Vector2d p2(pt.x, pt.y);
+      bool on_map = false;
+      for (const auto & m : static_maps) {
+        if (isNearStaticObstacle(p2, m, config_.map_inflation_radius)) {
+          on_map = true;
+          break;
+        }
+      }
+      if (!on_map) {
+        fg_pts.push_back(p2);
+      }
+    }
+  }
+
+  return fg_pts;
 }
 
 std::vector<LidarPersonDetection> LidarDetectionPipeline::processScan(

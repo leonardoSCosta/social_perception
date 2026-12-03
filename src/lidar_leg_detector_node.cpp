@@ -110,7 +110,7 @@ public:
       "Desvio perpendicular maximo (m) no Iterative End-Point Fit (IEPF) antes de quebrar uma polilinha em quina.",
       0.01, 0.50);
     cfg.wall_line_min_length = declareDoubleParam(
-      this, "wall_line_min_length", 0.30,
+      this, "wall_line_min_length", 0.45,
       "Comprimento minimo (m) para um segmento retilineo ser classificado e rejeitado como parede.",
       0.10, 3.0);
     cfg.wall_line_max_residual = declareDoubleParam(
@@ -133,9 +133,9 @@ public:
       "Numero minimo de feixes validos do LiDAR para formar um candidato a canela (3 permite detectar ate ~5-6m).",
       3, 30);
     cfg.max_cluster_points = declareIntParam(
-      this, "max_cluster_points", 80,
-      "Numero maximo de pontos em um unico cluster candidato a perna.",
-      10, 500);
+      this, "max_cluster_points", 350,
+      "Numero maximo de pontos em um unico cluster candidato a perna (suporta DenseBoost de perto).",
+      10, 800);
 
     const std::string cls_str = declareStringParam(
       this, "classifier_method", "geometric_taubin",
@@ -148,7 +148,7 @@ public:
       "Largura fisica minima (m) entre extremidades do cluster de uma canela humana.",
       0.01, 0.40);
     cfg.max_leg_width = declareDoubleParam(
-      this, "max_leg_width", 0.25,
+      this, "max_leg_width", 0.32,
       "Largura fisica maxima (m) de uma canela/calca individual (acima disso costuma ser caixa/mobilia).",
       0.08, 0.80);
     cfg.min_circle_radius = declareDoubleParam(

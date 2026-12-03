@@ -185,5 +185,46 @@ TEST(LidarPipelineTest, StaticMapFilterSuppressesMapPillars)
   EXPECT_TRUE(dets.empty());
 }
 
+TEST(LidarPipelineTest, DetectsDenseCloseRangeFlatFrontalLegs)
+{
+  // Simulate RPLIDAR S2 DenseBoost at ~0.55m: two 27cm flat frontal shins (~140 points each)
+  // separated by a small free-space gap, plus a 0.85m flat wall nearby that must still be rejected.
+  const double angle_min = -M_PI;
+  const double angle_inc = 2.0 * M_PI / 3200.0;
+  std::vector<LaserPoint2D> pts;
+  std::vector<float> ranges(3200, std::numeric_limits<float>::infinity());
+
+  auto addFrontalSegment = [&](double x, double y_start, double y_end, int n_pts) {
+    for (int i = 0; i < n_pts; ++i) {
+      const double t = static_cast<double>(i) / static_cast<double>(n_pts - 1);
+      const double y = y_start + t * (y_end - y_start);
+      const double r = std::hypot(x, y);
+      const double ang = std::atan2(y, x);
+      const int idx = static_cast<int>(std::llround((ang - angle_min) / angle_inc));
+      if (idx >= 0 && idx < 3200) {
+        ranges[static_cast<size_t>(idx)] = static_cast<float>(r);
+        pts.push_back({x, y, r, ang, idx});
+      }
+    }
+  };
+
+  // Left and right shins (~27cm each, ~140 pts each)
+  addFrontalSegment(0.55, -0.34, -0.07, 140);
+  addFrontalSegment(0.55,  0.07,  0.34, 140);
+  // Flat wall 0.85m long on the side (must be rejected by IEPF)
+  addFrontalSegment(2.50, -2.00, -1.15, 180);
+
+  std::sort(pts.begin(), pts.end(), [](const LaserPoint2D & a, const LaserPoint2D & b) {
+    return a.scan_index < b.scan_index;
+  });
+
+  LidarDetectionPipeline pipeline;
+  const auto dets = pipeline.processDeskewedPoints(pts, ranges, angle_min, angle_inc);
+  ASSERT_EQ(dets.size(), 1u);
+  EXPECT_TRUE(dets[0].is_paired_legs);
+  EXPECT_NEAR(dets[0].position.x(), 0.55, 0.08);
+  EXPECT_NEAR(dets[0].position.y(), 0.0, 0.08);
+}
+
 }  // namespace
 }  // namespace social_perception

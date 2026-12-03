@@ -56,6 +56,7 @@ add_library(social_perception_core SHARED
   src/lidar_pipeline.cpp
   src/yolo_body_detector.cpp
   src/occlusion_model.cpp
+  src/point_cluster_locker.cpp
   src/mht_tracker.cpp
   src/group_detector.cpp
 )
@@ -140,6 +141,11 @@ if(BUILD_TESTING)
     test/test_sr_ekf_and_mht.cpp
   )
   target_link_libraries(test_sr_ekf_and_mht social_perception_core)
+
+  ament_add_gtest(test_point_cluster_lock
+    test/test_point_cluster_lock.cpp
+  )
+  target_link_libraries(test_point_cluster_lock social_perception_core)
 endif()
 
 ament_export_include_directories(include)
