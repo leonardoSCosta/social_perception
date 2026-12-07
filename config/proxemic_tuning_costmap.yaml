@@ -18,7 +18,7 @@ costmap:
       plugins: ["obstacle_layer_front", "inflation_layer", "social_layer"]
       obstacle_layer_front:
         plugin: "nav2_costmap_2d::ObstacleLayer"
-        enabled: True
+        enabled: False
         footprint_clearing_enabled: False
         combination_method: 1
         observation_sources: scan_front
@@ -43,7 +43,7 @@ costmap:
         people_timeout_s: 1.5
         transform_tolerance: 0.25
         publish_occgrid: True
-        amplitude: 250.0
+        amplitude: 254.0
         cutoff: 5.0
         sigma_x_sq: 0.23
         context_scale_factor: 1.0
@@ -55,7 +55,7 @@ costmap:
         dominant_side_offset: 0.08
         invert_when_stationary: True
         intimate_radius: 0.45
-        intimate_zone_cost: 252
+        intimate_zone_cost: 254
         enable_ips: False
         ips_width: 1.00
         ips_max_length: 4.50
