@@ -148,9 +148,9 @@ garantida estritamente simétrica positiva-definida (SPD) com autovalores limita
 
 ### 2.2 `body_detector_2d_node` — Detecção Visual 2D em CPU e Projeção Raio–Solo
 
-#### A. Pré-Processamento Letterbox, Decodificação YOLOv8n/v5n e Persistência REP-155
+#### A. Inferência ONNX Runtime C++ 1.19.0, Pré-Processamento Letterbox e Persistência REP-155
 
-Para atingir inferência $\le 30\text{ ms}$ em CPU sem GPU dedicada:
+A inferência é executada via **ONNX Runtime C++ 1.19.0** (empacotado em `third_party/onnxruntime-linux-x64-1.19.0.tgz` e extraído automaticamente no diretório `build/` na primeira compilação via CMake, sem depender de acesso externo à internet nem das limitações do OpenCV 4.5.4 DNN para a cabeça DFL do YOLOv8). Os modelos exportados (`opset=12`, `320x320`) ficam em `models/` e são instalados em `share/social_perception/models/`. Para atingir inferência rápida ($\le 25\text{ ms}$) em CPU sem GPU dedicada:
 
 1. A imagem BGR original $(W_{\text{img}} \times H_{\text{img}})$ é redimensionada isotropicamente (*letterbox*) por escala $s = \min(W_{\text{net}}/W_{\text{img}}, H_{\text{net}}/H_{\text{img}})$ com preenchimento cinza $(114, 114, 114)$ até $320\times 320$, preservando a razão de aspecto humana sem distorção.
 
@@ -347,8 +347,9 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `publish_body_tf` | `bool` | `true` | — | Publica TF `body_<id>` em `odom` para fusão via `libhri`. |
 | `publish_debug_image` | `bool` | `true` | — | Publica `/social_perception/body_detections_image` com caixas e modo de projeção. |
 | `publish_debug_markers` | `bool` | `true` | — | Publica raios e cilindros 3D em `/social_perception/body_markers`. |
-| `onnx_model_path` | `string` | `".../docs/yolov8n.onnx"` | — | Caminho do modelo YOLOv8n/v5n exportado com `opset=12`. |
-| `input_width` / `input_height` | `int` | `320` / `320` | `[160, 640]` px | Resolução da rede (`320` $\approx 15\text{–}25\text{ ms}$ em CPU; `416` aumenta alcance para pessoas muito distantes). |
+| `onnx_model_path` | `string` | `"yolov8n.onnx"` | — | Caminho absoluto ou relativo (resolvido em `share/social_perception/models/`) do modelo YOLOv8n/v5n exportado com `opset=12`. |
+| `input_width` / `input_height` | `int` | `320` / `320` | `[160, 640]` px | Resolução da rede (`320` $\approx 15\text{–}25\text{ ms}$ em CPU; alinhada automaticamente ao shape estático do ONNX quando fixo). |
+| `ort_num_threads` | `int` | `4` | `[1, 16]` | Número de threads intra-op de CPU usadas pelo ONNX Runtime C++. |
 | `conf_threshold` | `double` | `0.40` | `[0.10, 0.95]` | Confiança mínima YOLO para classe `person`. |
 | `nms_threshold` | `double` | `0.45` | `[0.10, 0.90]` | Limiar IoU do NMS. |
 | `nominal_person_height_m` | `double` | `1.68` | `[1.20, 2.10]` m | Altura humana média usada quando os pés são cortados na base da imagem (`[PINHOLE-H]`). |

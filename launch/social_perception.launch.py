@@ -103,7 +103,7 @@ def generate_launch_description():
             description='Launch 2D LiDAR leg detector node'),
         DeclareLaunchArgument(
             'enable_body_detector', default_value='true',
-            description='Launch C++17 OpenCV DNN body_detector_2d_node on 1.5m RGB camera'),
+            description='Launch C++17 ONNX Runtime body_detector_2d_node on 1.5m RGB camera'),
         DeclareLaunchArgument(
             'enable_tracker', default_value='true',
             description='Launch multi-modal SR-EKF + MHT pedestrian_tracker_node'),

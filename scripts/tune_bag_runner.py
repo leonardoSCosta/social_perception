@@ -119,6 +119,103 @@ def main() -> int:
         "-d", "0.5",
         "-r", str(args.rate),
     ]
+
+    new_cam_xyz = [0.08, 0.0, 1.41]
+    new_cam_rpy = [0.0, 0.05, 0.0]
+    optical_frame_rpy = [-1.2091996, 1.2091996, -1.2091996]
+
+    tf2_cmd = [
+        "ros2",
+        "run",
+        "tf2_ros",
+        "static_transform_publisher",
+        "--x",
+        str(new_cam_xyz[0]),
+        "--y",
+        str(new_cam_xyz[1]),
+        "--z",
+        str(new_cam_xyz[2]),
+        "--roll",
+        str(new_cam_rpy[0]),
+        "--pitch",
+        str(new_cam_rpy[1]),
+        "--yaw",
+        str(new_cam_rpy[2]),
+        "--frame-id",
+        "base_link",
+        "--child-frame-id",
+        "camera_rgb_top_link"
+    ]
+
+    tf2_optical_cmd = [
+        "ros2",
+        "run",
+        "tf2_ros",
+        "static_transform_publisher",
+        "--x",
+        str(0.0),
+        "--y",
+        str(0.0),
+        "--z",
+        str(0.0),
+        "--roll",
+        str(optical_frame_rpy[0]),
+        "--pitch",
+        str(optical_frame_rpy[1]),
+        "--yaw",
+        str(optical_frame_rpy[2]),
+        "--frame-id",
+        "camera_rgb_top_link",
+        "--child-frame-id",
+        "camera_rgb_top_optical_frame"
+    ]
+
+    tf2_footprint_cmd = [
+        "ros2",
+        "run",
+        "tf2_ros",
+        "static_transform_publisher",
+        "--x",
+        str(0.0),
+        "--y",
+        str(0.0),
+        "--z",
+        str(0.0),
+        "--roll",
+        str(0.0),
+        "--pitch",
+        str(0.0),
+        "--yaw",
+        str(0.0),
+        "--frame-id",
+        "base_footprint",
+        "--child-frame-id",
+        "base_link"
+    ]
+
+    tf2_scan_cmd = [
+        "ros2",
+        "run",
+        "tf2_ros",
+        "static_transform_publisher",
+        "--x",
+        str(0.05),
+        "--y",
+        str(0.0),
+        "--z",
+        str(0.2),
+        "--roll",
+        str(0.0),
+        "--pitch",
+        str(3.1415927),
+        "--yaw",
+        str(0.0),
+        "--frame-id",
+        "base_link",
+        "--child-frame-id",
+        "base_scan_front"
+    ]
+
     loop_enabled = _parse_bool(args.loop)
     if loop_enabled:
         bag_cmd.append("--loop")
@@ -142,10 +239,15 @@ def main() -> int:
         "/humans/groups/tracked:=/bag_recorded/humans/groups/tracked",
         "/local_costmap/proxemic_grid:=/bag_recorded/proxemic_grid",
         "/local_costmap/proxemic_grid_updates:=/bag_recorded/proxemic_grid_updates",
+        "/tf_static:=/tf_static_old",
     ])
 
     launch_proc: Optional[subprocess.Popen] = None
     bag_proc: Optional[subprocess.Popen] = None
+    tf2_proc: Optional[subprocess.Popen] = None
+    tf2_optical_proc: Optional[subprocess.Popen] = None
+    tf2_footprint_proc: Optional[subprocess.Popen] = None
+    tf2_scan_proc: Optional[subprocess.Popen] = None
     shutting_down = False
 
     def _shutdown_all() -> None:
@@ -155,6 +257,10 @@ def main() -> int:
         shutting_down = True
         print("\n[tune_bag] Encerrando ros2 bag play, RViz e nós de percepção...", flush=True)
         _terminate_single_proc(bag_proc)
+        _terminate_single_proc(tf2_proc)
+        _terminate_single_proc(tf2_optical_proc)
+        _terminate_single_proc(tf2_footprint_proc)
+        _terminate_single_proc(tf2_scan_proc)
         _terminate_process_group(launch_proc, signal.SIGINT)
 
     def _on_signal(signum: int, _frame) -> None:
@@ -171,6 +277,10 @@ def main() -> int:
     )
 
     try:
+        tf2_proc = subprocess.Popen(tf2_cmd)
+        tf2_optical_proc = subprocess.Popen(tf2_optical_cmd)
+        tf2_footprint_proc = subprocess.Popen(tf2_footprint_cmd)
+        tf2_scan_proc = subprocess.Popen(tf2_scan_cmd)
         launch_proc = subprocess.Popen(
             launch_cmd,
             stdin=subprocess.DEVNULL,
@@ -191,6 +301,18 @@ def main() -> int:
         while True:
             if launch_proc.poll() is not None:
                 # RViz closed or launch exited -> stop bag playback immediately
+                break
+            if tf2_proc.poll() is not None:
+                # tf2 closed or launch exited -> stop bag playback immediately
+                break
+            if tf2_optical_proc.poll() is not None:
+                # tf2 closed or launch exited -> stop bag playback immediately
+                break
+            if tf2_footprint_proc.poll() is not None:
+                # tf2 closed or launch exited -> stop bag playback immediately
+                break
+            if tf2_scan_proc.poll() is not None:
+                # tf2 closed or launch exited -> stop bag playback immediately
                 break
 
             if bag_proc.poll() is not None:

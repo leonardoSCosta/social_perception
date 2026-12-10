@@ -4,13 +4,13 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "opencv2/core.hpp"
-#include "opencv2/dnn.hpp"
 
 namespace social_perception
 {
@@ -48,6 +48,7 @@ struct YoloBodyDetectorConfig
   std::string onnx_model_path = "";
   int input_width = 320;
   int input_height = 320;
+  int ort_num_threads = 4;
   float conf_threshold = 0.40f;
   float nms_threshold = 0.45f;
   int person_class_id = 0;
@@ -66,12 +67,19 @@ class YoloBodyDetector
 {
 public:
   explicit YoloBodyDetector(const YoloBodyDetectorConfig & config = YoloBodyDetectorConfig{});
+  ~YoloBodyDetector();
+
+  YoloBodyDetector(const YoloBodyDetector &) = delete;
+  YoloBodyDetector & operator=(const YoloBodyDetector &) = delete;
 
   void setConfig(const YoloBodyDetectorConfig & config);
   const YoloBodyDetectorConfig & getConfig() const noexcept { return config_; }
 
   bool loadModel(const std::string & model_path);
   bool isModelLoaded() const noexcept { return model_loaded_; }
+  const std::string & getLastError() const noexcept { return last_error_; }
+  int getModelInputWidth() const noexcept;
+  int getModelInputHeight() const noexcept;
 
   /**
    * @brief Pure tensor post-processing (supports YOLOv8 [1, 84, N] and YOLOv5 [1, N, 85] layouts).
@@ -126,9 +134,12 @@ private:
   static float computeIoU(const cv::Rect2f & a, const cv::Rect2f & b) noexcept;
   std::string allocateNewBodyId();
 
+  struct OrtImpl;
+
   YoloBodyDetectorConfig config_;
-  cv::dnn::Net net_;
+  std::unique_ptr<OrtImpl> ort_;
   bool model_loaded_ = false;
+  std::string last_error_;
   std::vector<ActiveBoxTrack> box_tracks_;
   uint32_t next_id_counter_ = 1;
 };

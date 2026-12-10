@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.8)
 project(social_perception)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 17)
@@ -11,6 +12,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -31,7 +33,31 @@ find_package(people_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn)
 
+# Bundled ONNX Runtime C++ (x86_64 CPU) extracted into build dir on first configure
+set(ORT_VERSION "1.19.0")
+set(ORT_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime-linux-x64-${ORT_VERSION}.tgz")
+set(ORT_EXTRACT_BASE "${CMAKE_CURRENT_BINARY_DIR}/third_party")
+set(ORT_ROOT "${ORT_EXTRACT_BASE}/onnxruntime-linux-x64-${ORT_VERSION}")
+
+if(NOT EXISTS "${ORT_ARCHIVE}")
+  message(FATAL_ERROR "Bundled ONNX Runtime archive not found: ${ORT_ARCHIVE}")
+endif()
+
+if(NOT EXISTS "${ORT_ROOT}/lib/libonnxruntime.so.${ORT_VERSION}")
+  message(STATUS "[social_perception] Extracting bundled ONNX Runtime ${ORT_VERSION} to ${ORT_EXTRACT_BASE}")
+  file(MAKE_DIRECTORY "${ORT_EXTRACT_BASE}")
+  file(ARCHIVE_EXTRACT INPUT "${ORT_ARCHIVE}" DESTINATION "${ORT_EXTRACT_BASE}")
+endif()
+
+add_library(onnxruntime::onnxruntime SHARED IMPORTED)
+set_target_properties(onnxruntime::onnxruntime PROPERTIES
+  IMPORTED_LOCATION "${ORT_ROOT}/lib/libonnxruntime.so.${ORT_VERSION}"
+  IMPORTED_SONAME "libonnxruntime.so.1"
+  INTERFACE_INCLUDE_DIRECTORIES "${ORT_ROOT}/include"
+)
+
 set(SOCIAL_PERCEPTION_ROS_DEPS
+  ament_index_cpp
   rclcpp
   std_msgs
   sensor_msgs
@@ -71,8 +97,15 @@ target_include_directories(social_perception_core SYSTEM PUBLIC
   ${OpenCV_INCLUDE_DIRS}
 )
 target_link_libraries(social_perception_core
-  Eigen3::Eigen
-  ${OpenCV_LIBS}
+  PUBLIC
+    Eigen3::Eigen
+    ${OpenCV_LIBS}
+  PRIVATE
+    onnxruntime::onnxruntime
+)
+set_target_properties(social_perception_core PROPERTIES
+  BUILD_RPATH "${ORT_ROOT}/lib"
+  INSTALL_RPATH "$ORIGIN"
 )
 
 # Node 1: Configurable 2D LiDAR Leg/Person Detector
@@ -82,12 +115,15 @@ add_executable(lidar_leg_detector_node
 target_link_libraries(lidar_leg_detector_node social_perception_core)
 ament_target_dependencies(lidar_leg_detector_node ${SOCIAL_PERCEPTION_ROS_DEPS})
 
-# Node 2: C++17 OpenCV DNN Body Detector (ROS4HRI REP-155)
+# Node 2: C++17 ONNX Runtime CPU Body Detector (ROS4HRI REP-155)
 add_executable(body_detector_2d_node
   src/body_detector_2d_node.cpp
 )
 target_link_libraries(body_detector_2d_node social_perception_core ${OpenCV_LIBS})
 ament_target_dependencies(body_detector_2d_node ${SOCIAL_PERCEPTION_ROS_DEPS})
+set_target_properties(body_detector_2d_node PROPERTIES
+  INSTALL_RPATH "$ORIGIN/.."
+)
 
 # Node 3: Multi-Modal SR-EKF + MHT/GNN Pedestrian Tracker
 add_executable(pedestrian_tracker_node
@@ -114,7 +150,12 @@ install(DIRECTORY include/
   DESTINATION include
 )
 
-install(DIRECTORY config launch
+install(DIRECTORY "${ORT_ROOT}/lib/"
+  DESTINATION lib
+  FILES_MATCHING PATTERN "libonnxruntime*.so*"
+)
+
+install(DIRECTORY config launch models
   DESTINATION share/${PROJECT_NAME}
 )
 
@@ -136,6 +177,9 @@ if(BUILD_TESTING)
     test/test_yolo_postprocess_and_projection.cpp
   )
   target_link_libraries(test_yolo_postprocess_and_projection social_perception_core)
+  target_compile_definitions(test_yolo_postprocess_and_projection PRIVATE
+    SOCIAL_PERCEPTION_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/models"
+  )
 
   ament_add_gtest(test_sr_ekf_and_mht
     test/test_sr_ekf_and_mht.cpp

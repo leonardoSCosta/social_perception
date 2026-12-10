@@ -94,6 +94,19 @@ TEST(YoloPostprocessAndProjectionTest, Projects150cmCameraRayToGroundAndHandlesH
   EXPECT_TRUE(det_horizontal.position_target->allFinite());
 }
 
+TEST(YoloPostprocessAndProjectionTest, LoadsBundledYolov8nAndVerifiesInputShape)
+{
+  YoloBodyDetectorConfig cfg;
+  cfg.onnx_model_path = std::string(SOCIAL_PERCEPTION_MODELS_DIR) + "/yolov8n.onnx";
+  cfg.ort_num_threads = 2;
+
+  YoloBodyDetector detector(cfg);
+  ASSERT_TRUE(detector.isModelLoaded()) << detector.getLastError();
+  EXPECT_TRUE(detector.getLastError().empty());
+  EXPECT_EQ(detector.getModelInputWidth(), 320);
+  EXPECT_EQ(detector.getModelInputHeight(), 320);
+}
+
 }  // namespace
 }  // namespace social_perception
 

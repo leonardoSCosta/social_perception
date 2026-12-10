@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -9,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ament_index_cpp/get_package_share_directory.hpp"
 #include "cv_bridge/cv_bridge.h"
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
@@ -72,17 +74,22 @@ public:
       "Publica raios opticos e cilindros 3D projetados no solo em /social_perception/body_markers.");
 
     YoloBodyDetectorConfig cfg;
-    cfg.onnx_model_path = declareStringParam(
-      this, "onnx_model_path", "",
-      "Caminho para o arquivo ONNX YOLOv8n/YOLOv5n (exportado com opset=12 para OpenCV DNN CPU).");
+    const std::string raw_model_path = declareStringParam(
+      this, "onnx_model_path", "yolov8n.onnx",
+      "Caminho absoluto ou relativo (em share/social_perception/models/) para o modelo ONNX YOLOv8n/YOLOv5n (opset=12, 320x320).");
+    cfg.onnx_model_path = resolveModelPath(raw_model_path);
     cfg.input_width = declareIntParam(
       this, "input_width", 320,
-      "Largura (px) do blob quadrado/letterbox de entrada na rede neural (multiplo de 32).",
+      "Largura (px) do blob letterbox (alinhada automaticamente ao shape estatico do ONNX quando fixo).",
       160, 640, 32);
     cfg.input_height = declareIntParam(
       this, "input_height", 320,
-      "Altura (px) do blob quadrado/letterbox de entrada na rede neural (multiplo de 32).",
+      "Altura (px) do blob letterbox (alinhada automaticamente ao shape estatico do ONNX quando fixo).",
       160, 640, 32);
+    cfg.ort_num_threads = declareIntParam(
+      this, "ort_num_threads", 4,
+      "Numero de threads intra-op de CPU usadas pelo ONNX Runtime C++.",
+      1, 16, 1);
     cfg.conf_threshold = static_cast<float>(declareDoubleParam(
       this, "conf_threshold", 0.40,
       "Limiar minimo de confianca da classe 'person' (COCO id=0) antes do NMS.",
@@ -116,14 +123,21 @@ public:
     if (!detector_.isModelLoaded()) {
       RCLCPP_WARN(
         this->get_logger(),
-        "BodyDetector2DNode started in standby: ONNX model '%s' not found or not set. "
-        "Use scripts/export_models.py to export yolov8n.onnx (opset 12) for CPU inference.",
-        cfg.onnx_model_path.c_str());
+        "BodyDetector2DNode started in standby: ONNX model '%s' (resolved: '%s') could not be loaded: %s",
+        raw_model_path.c_str(), cfg.onnx_model_path.c_str(), detector_.getLastError().c_str());
     } else {
+      const int eff_w = detector_.getModelInputWidth();
+      const int eff_h = detector_.getModelInputHeight();
+      if (eff_w != cfg.input_width || eff_h != cfg.input_height) {
+        RCLCPP_WARN(
+          this->get_logger(),
+          "ONNX model has fixed static input %dx%d (overriding configured %dx%d).",
+          eff_w, eff_h, cfg.input_width, cfg.input_height);
+      }
       RCLCPP_INFO(
         this->get_logger(),
-        "Loaded ONNX body model '%s' (%dx%d @ %.1f Hz target)",
-        cfg.onnx_model_path.c_str(), cfg.input_width, cfg.input_height, target_fps_);
+        "Loaded ONNX body model '%s' via ONNX Runtime CPU (%dx%d, %d threads @ %.1f Hz target)",
+        cfg.onnx_model_path.c_str(), eff_w, eff_h, cfg.ort_num_threads, target_fps_);
     }
 
     param_cb_handle_ = this->add_on_set_parameters_callback(
@@ -161,6 +175,32 @@ public:
   }
 
 private:
+  static std::string resolveModelPath(const std::string & raw_path)
+  {
+    if (raw_path.empty()) {
+      return "";
+    }
+    const std::filesystem::path p(raw_path);
+    if (p.is_absolute() || std::filesystem::exists(p)) {
+      return raw_path;
+    }
+    try {
+      const std::filesystem::path share_dir(
+        ament_index_cpp::get_package_share_directory("social_perception"));
+      const auto in_models = share_dir / "models" / p;
+      if (std::filesystem::exists(in_models)) {
+        return in_models.string();
+      }
+      const auto in_share = share_dir / p;
+      if (std::filesystem::exists(in_share)) {
+        return in_share.string();
+      }
+      return in_models.string();
+    } catch (const std::exception &) {
+      return raw_path;
+    }
+  }
+
   rcl_interfaces::msg::SetParametersResult onParametersChanged(
     const std::vector<rclcpp::Parameter> & params)
   {
@@ -181,11 +221,13 @@ private:
       } else if (name == "publish_debug_markers") {
         publish_debug_markers_ = p.as_bool();
       } else if (name == "onnx_model_path") {
-        cfg.onnx_model_path = p.as_string();
+        cfg.onnx_model_path = resolveModelPath(p.as_string());
       } else if (name == "input_width") {
         cfg.input_width = static_cast<int>(p.as_int());
       } else if (name == "input_height") {
         cfg.input_height = static_cast<int>(p.as_int());
+      } else if (name == "ort_num_threads") {
+        cfg.ort_num_threads = static_cast<int>(p.as_int());
       } else if (name == "conf_threshold") {
         cfg.conf_threshold = static_cast<float>(p.as_double());
       } else if (name == "nms_threshold") {
@@ -291,9 +333,17 @@ private:
     }
 
     std::vector<BodyDetection2D> detections;
+    std::string infer_error;
     {
       std::lock_guard<std::mutex> lock(detector_mutex_);
       detections = detector_.detect(cv_ptr->image, K, optical_to_target, ground_z_in_target);
+      infer_error = detector_.getLastError();
+    }
+
+    if (!infer_error.empty()) {
+      RCLCPP_ERROR_THROTTLE(
+        this->get_logger(), *this->get_clock(), 3000,
+        "Body detector inference failed: %s", infer_error.c_str());
     }
 
     hri_msgs::msg::IdsList ids_msg;
@@ -362,7 +412,7 @@ private:
 
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    publishDiagnostics(ms, detections.size());
+    publishDiagnostics(ms, detections.size(), infer_error);
   }
 
   void publishDebugImage(
@@ -505,22 +555,33 @@ private:
     marker_pub_->publish(ma);
   }
 
-  void publishDiagnostics(double compute_ms, size_t count)
+  void publishDiagnostics(double compute_ms, size_t count, const std::string & error_msg)
   {
     diagnostic_msgs::msg::DiagnosticArray arr;
     arr.header.stamp = this->now();
     diagnostic_msgs::msg::DiagnosticStatus st;
     st.name = "social_perception: body_detector_2d";
-    st.level = (compute_ms < 85.0)
-                 ? diagnostic_msgs::msg::DiagnosticStatus::OK
-                 : diagnostic_msgs::msg::DiagnosticStatus::WARN;
-    st.message = "OpenCV DNN CPU body detector (REP-155)";
+    if (!error_msg.empty()) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      st.message = "ONNX Runtime CPU inference error: " + error_msg;
+    } else {
+      st.level = (compute_ms < 85.0)
+                   ? diagnostic_msgs::msg::DiagnosticStatus::OK
+                   : diagnostic_msgs::msg::DiagnosticStatus::WARN;
+      st.message = "ONNX Runtime CPU body detector (REP-155)";
+    }
     diagnostic_msgs::msg::KeyValue kv1, kv2;
     kv1.key = "inference_time_ms";
     kv1.value = std::to_string(compute_ms);
     kv2.key = "num_bodies";
     kv2.value = std::to_string(count);
     st.values = {kv1, kv2};
+    if (!error_msg.empty()) {
+      diagnostic_msgs::msg::KeyValue kv3;
+      kv3.key = "last_error";
+      kv3.value = error_msg;
+      st.values.push_back(kv3);
+    }
     arr.status.push_back(st);
     diag_pub_->publish(arr);
   }

@@ -1,29 +1,69 @@
 #include "social_perception/yolo_body_detector.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 
+#include "onnxruntime_cxx_api.h"
+#include "opencv2/dnn.hpp"
 #include "opencv2/imgproc.hpp"
 #include "social_perception/math_utils.hpp"
 
 namespace social_perception
 {
 
+struct YoloBodyDetector::OrtImpl
+{
+  Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "social_perception_yolo"};
+  std::unique_ptr<Ort::Session> session;
+  Ort::MemoryInfo memory_info{
+    Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
+  std::string input_name;
+  std::string output_name;
+  int model_input_width = 0;
+  int model_input_height = 0;
+};
+
 YoloBodyDetector::YoloBodyDetector(const YoloBodyDetectorConfig & config)
-: config_(config)
+: config_(config), ort_(std::make_unique<OrtImpl>())
 {
   if (!config_.onnx_model_path.empty()) {
     loadModel(config_.onnx_model_path);
   }
 }
 
+YoloBodyDetector::~YoloBodyDetector() = default;
+
+int YoloBodyDetector::getModelInputWidth() const noexcept
+{
+  return (ort_ && ort_->model_input_width > 0) ? ort_->model_input_width : config_.input_width;
+}
+
+int YoloBodyDetector::getModelInputHeight() const noexcept
+{
+  return (ort_ && ort_->model_input_height > 0) ? ort_->model_input_height : config_.input_height;
+}
+
 void YoloBodyDetector::setConfig(const YoloBodyDetectorConfig & config)
 {
+  const bool path_changed = (config.onnx_model_path != config_.onnx_model_path);
+  const bool threads_changed = (config.ort_num_threads != config_.ort_num_threads);
   const bool reload =
-    (config.onnx_model_path != config_.onnx_model_path) && !config.onnx_model_path.empty();
+    !config.onnx_model_path.empty() && (path_changed || threads_changed || !model_loaded_);
   config_ = config;
+  if (config_.onnx_model_path.empty()) {
+    model_loaded_ = false;
+    last_error_.clear();
+    if (ort_) {
+      ort_->session.reset();
+      ort_->model_input_width = 0;
+      ort_->model_input_height = 0;
+    }
+    return;
+  }
   if (reload) {
     loadModel(config_.onnx_model_path);
   }
@@ -32,15 +72,55 @@ void YoloBodyDetector::setConfig(const YoloBodyDetectorConfig & config)
 bool YoloBodyDetector::loadModel(const std::string & model_path)
 {
   model_loaded_ = false;
-  if (model_path.empty() || !std::filesystem::exists(model_path)) {
+  last_error_.clear();
+  if (!ort_) {
+    ort_ = std::make_unique<OrtImpl>();
+  }
+  ort_->session.reset();
+  ort_->input_name.clear();
+  ort_->output_name.clear();
+  ort_->model_input_width = 0;
+  ort_->model_input_height = 0;
+
+  if (model_path.empty()) {
+    last_error_ = "Empty ONNX model path";
     return false;
   }
+  if (!std::filesystem::exists(model_path)) {
+    last_error_ = "ONNX model file does not exist: " + model_path;
+    return false;
+  }
+
   try {
-    net_ = cv::dnn::readNetFromONNX(model_path);
-    net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-    net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-    model_loaded_ = !net_.empty();
-  } catch (const cv::Exception &) {
+    Ort::SessionOptions session_options;
+    session_options.SetIntraOpNumThreads(std::clamp(config_.ort_num_threads, 1, 16));
+    session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+    ort_->session = std::make_unique<Ort::Session>(
+      ort_->env, model_path.c_str(), session_options);
+
+    Ort::AllocatorWithDefaultOptions allocator;
+    auto input_name_ptr = ort_->session->GetInputNameAllocated(0, allocator);
+    auto output_name_ptr = ort_->session->GetOutputNameAllocated(0, allocator);
+    ort_->input_name = input_name_ptr.get();
+    ort_->output_name = output_name_ptr.get();
+
+    // Detect static NCHW input dimensions (e.g. [1, 3, 320, 320]) when exported with dynamic=False
+    const auto input_shape =
+      ort_->session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    if (input_shape.size() == 4 && input_shape[2] > 0 && input_shape[3] > 0) {
+      ort_->model_input_height = static_cast<int>(input_shape[2]);
+      ort_->model_input_width = static_cast<int>(input_shape[3]);
+    }
+
+    model_loaded_ = true;
+  } catch (const Ort::Exception & ex) {
+    last_error_ = std::string("ONNX Runtime load error: ") + ex.what();
+    ort_->session.reset();
+    model_loaded_ = false;
+  } catch (const std::exception & ex) {
+    last_error_ = std::string("Model load error: ") + ex.what();
+    ort_->session.reset();
     model_loaded_ = false;
   }
   return model_loaded_;
@@ -311,12 +391,13 @@ std::vector<BodyDetection2D> YoloBodyDetector::detect(
   const Eigen::Isometry3d & optical_to_target,
   double ground_z)
 {
-  if (!model_loaded_ || bgr_image.empty()) {
+  last_error_.clear();
+  if (!model_loaded_ || !ort_ || !ort_->session || bgr_image.empty()) {
     return {};
   }
 
-  const int in_w = std::max(64, config_.input_width);
-  const int in_h = std::max(64, config_.input_height);
+  const int in_w = std::max(64, getModelInputWidth());
+  const int in_h = std::max(64, getModelInputHeight());
   const float scale = std::min(
     static_cast<float>(in_w) / static_cast<float>(bgr_image.cols),
     static_cast<float>(in_h) / static_cast<float>(bgr_image.rows));
@@ -328,24 +409,80 @@ std::vector<BodyDetection2D> YoloBodyDetector::detect(
   cv::Mat resized;
   cv::resize(bgr_image, resized, cv::Size(resized_w, resized_h), 0, 0, cv::INTER_LINEAR);
 
-  cv::Mat letterbox(in_h, in_w, CV_8UC3, cv::Scalar(114, 114, 114));
-  resized.copyTo(letterbox(cv::Rect(pad_x, pad_y, resized_w, resized_h)));
+  cv::Mat letterbox;
+  cv::copyMakeBorder(
+    resized, letterbox,
+    pad_y, in_h - resized_h - pad_y,
+    pad_x, in_w - resized_w - pad_x,
+    cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
 
   cv::Mat blob = cv::dnn::blobFromImage(
     letterbox, 1.0 / 255.0, cv::Size(in_w, in_h), cv::Scalar(), true, false, CV_32F);
-
-  cv::Mat raw_out;
-  try {
-    net_.setInput(blob);
-    raw_out = net_.forward();
-  } catch (const cv::Exception &) {
-    return {};
+  if (!blob.isContinuous()) {
+    blob = blob.clone();
   }
 
-  auto detections = decodeYoloOutput(
-    raw_out, bgr_image.cols, bgr_image.rows, scale,
-    static_cast<float>(pad_x), static_cast<float>(pad_y),
-    config_.conf_threshold, config_.nms_threshold, config_.person_class_id);
+  const std::array<int64_t, 4> input_shape = {1, 3, in_h, in_w};
+  const size_t input_tensor_size = static_cast<size_t>(3) * static_cast<size_t>(in_h) *
+    static_cast<size_t>(in_w);
+
+  std::vector<BodyDetection2D> detections;
+  try {
+    Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
+      ort_->memory_info,
+      reinterpret_cast<float *>(blob.data),
+      input_tensor_size,
+      input_shape.data(),
+      input_shape.size());
+
+    const char * input_names[] = {ort_->input_name.c_str()};
+    const char * output_names[] = {ort_->output_name.c_str()};
+
+    auto output_tensors = ort_->session->Run(
+      Ort::RunOptions{nullptr},
+      input_names, &input_tensor, 1,
+      output_names, 1);
+
+    if (output_tensors.empty() || !output_tensors[0].IsTensor()) {
+      last_error_ = "ONNX Runtime returned empty or non-tensor output";
+      return {};
+    }
+
+    const auto out_shape = output_tensors[0].GetTensorTypeAndShapeInfo().GetShape();
+    const float * out_data = output_tensors[0].GetTensorData<float>();
+    if (out_data == nullptr) {
+      last_error_ = "ONNX Runtime output tensor data pointer is null";
+      return {};
+    }
+
+    cv::Mat raw_out;
+    if (out_shape.size() == 3) {
+      const int dims[3] = {
+        static_cast<int>(out_shape[0]),
+        static_cast<int>(out_shape[1]),
+        static_cast<int>(out_shape[2])};
+      raw_out = cv::Mat(3, dims, CV_32F, const_cast<float *>(out_data));
+    } else if (out_shape.size() == 2) {
+      raw_out = cv::Mat(
+        static_cast<int>(out_shape[0]),
+        static_cast<int>(out_shape[1]),
+        CV_32F, const_cast<float *>(out_data));
+    } else {
+      last_error_ = "Unexpected ONNX output tensor rank: " + std::to_string(out_shape.size());
+      return {};
+    }
+
+    detections = decodeYoloOutput(
+      raw_out, bgr_image.cols, bgr_image.rows, scale,
+      static_cast<float>(pad_x), static_cast<float>(pad_y),
+      config_.conf_threshold, config_.nms_threshold, config_.person_class_id);
+  } catch (const Ort::Exception & ex) {
+    last_error_ = std::string("ONNX Runtime inference error: ") + ex.what();
+    return {};
+  } catch (const std::exception & ex) {
+    last_error_ = std::string("Inference error: ") + ex.what();
+    return {};
+  }
 
   assignPersistentBodyIds(detections);
 
