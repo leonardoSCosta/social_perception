@@ -38,8 +38,9 @@ struct BodyDetection2D
   cv::Rect2f roi_normalized;    // Normalized [0, 1] ROI for hri_msgs/NormalizedRegionOfInterest2D
   float confidence = 0.0f;
   std::optional<Eigen::Vector3d> position_target;  // 3D floor position in target frame (e.g. odom)
-  double bearing_rad = 0.0;     // Horizontal bearing in target frame
-  double estimated_range = 0.0; // Estimated horizontal distance (m)
+  double bearing_rad = 0.0;             // Horizontal bearing in target frame (roll/pitch immune)
+  double angular_half_width_rad = 0.08; // Half angular width of 2D bbox in target frame (rad)
+  double estimated_range = 0.0;         // Estimated horizontal distance (m)
   bool used_height_fallback = false;
 };
 
@@ -54,6 +55,7 @@ struct YoloBodyDetectorConfig
   int person_class_id = 0;
 
   // 3D Ground-plane / Height-prior localization
+  bool use_ground_plane_projection = false;
   double nominal_person_height_m = 1.68;
   double max_detection_range_m = 10.0;
   int bottom_border_margin_px = 12;
@@ -107,7 +109,8 @@ public:
     double ground_z = 0.0,
     double nominal_height_m = 1.68,
     double max_range_m = 10.0,
-    int bottom_margin_px = 12) noexcept;
+    int bottom_margin_px = 12,
+    bool use_ground_plane = false) noexcept;
 
   /**
    * @brief Assign stable REP-155 5-character IDs ("b0001", ...) across frames via 2D IoU matching.

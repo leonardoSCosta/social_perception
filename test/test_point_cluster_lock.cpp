@@ -86,7 +86,7 @@ TEST(PointClusterLockTest, RejectsOver500PointsAndDiscardsInMht)
   MultiModalMhtTracker tracker;
   for (int k = 0; k < 5; ++k) {
     MultiModalMeasurement m;
-    m.source = ModalitySource::kVisionBody;
+    m.source = ModalitySource::kHriPerson;
     m.position = Eigen::Vector2d(2.0 + 0.1 * k, 0.0);
     m.covariance = Eigen::Matrix2d::Identity() * 0.04;
     tracker.processMeasurements(0.1 * k, {m});
@@ -122,7 +122,7 @@ TEST(PointClusterLockTest, PreservesOcclusionVsClearLineOfSightTooFewPoints)
   MultiModalMhtTracker tracker;
   for (int k = 0; k < 8; ++k) {
     MultiModalMeasurement m;
-    m.source = ModalitySource::kVisionBody;
+    m.source = ModalitySource::kHriPerson;
     m.position = Eigen::Vector2d(4.0, 0.0);
     m.covariance = Eigen::Matrix2d::Identity() * 0.04;
     tracker.processMeasurements(0.1 * k, {m});
@@ -166,7 +166,7 @@ TEST(PointClusterLockTest, SupportsPrimaryAndFallbackModes)
   MultiModalMhtTracker primary_tracker;
   for (int k = 0; k < 4; ++k) {
     MultiModalMeasurement m;
-    m.source = ModalitySource::kVisionBody;
+    m.source = ModalitySource::kHriPerson;
     m.position = Eigen::Vector2d(3.0, 0.5);
     m.covariance = Eigen::Matrix2d::Identity() * 0.04;
     primary_tracker.processMeasurements(0.1 * k, {m});
@@ -183,7 +183,7 @@ TEST(PointClusterLockTest, SupportsPrimaryAndFallbackModes)
   MultiModalMhtTracker fallback_tracker;
   for (int k = 0; k < 4; ++k) {
     MultiModalMeasurement m;
-    m.source = ModalitySource::kVisionBody;
+    m.source = ModalitySource::kHriPerson;
     m.position = Eigen::Vector2d(3.0, 0.5);
     m.covariance = Eigen::Matrix2d::Identity() * 0.04;
     fallback_tracker.processMeasurements(0.1 * k, {m});
@@ -195,6 +195,148 @@ TEST(PointClusterLockTest, SupportsPrimaryAndFallbackModes)
   auto trk2 = fallback_tracker.getActiveTracks();
   ASSERT_EQ(trk2.size(), 1u);
   EXPECT_GT(trk2[0].position.x(), 3.05);
+}
+
+TEST(PointClusterLockTest, ExtractsLongRangeClusterInBearingConeAndPromotesSoftToHard)
+{
+  PointClusterLocker locker;
+  MultiModalMhtTracker tracker;
+
+  auto makeLongRangeScan = [](double cx, double cy) {
+    std::vector<LaserPoint2D> pts;
+    // 5 sparse points at ~7.0m (no circle geometry, typical far-range blob)
+    for (int i = 0; i < 5; ++i) {
+      LaserPoint2D lp;
+      lp.x = cx + (i - 2) * 0.05;
+      lp.y = cy + (i % 2) * 0.06;
+      lp.range = std::hypot(lp.x, lp.y);
+      lp.angle = std::atan2(lp.y, lp.x);
+      lp.scan_index = i;
+      pts.push_back(lp);
+    }
+    return pts;
+  };
+
+  VisionBearingCone cone;
+  cone.hri_body_id = "b0001";
+  cone.sensor_origin = Eigen::Vector2d::Zero();
+  cone.bearing_rad = std::atan2(0.4, 7.0);
+  cone.half_angle_rad = 0.08;
+  cone.confidence = 0.85;
+
+  // 1) Stationary person at 7.0m for 3 cycles -> Soft Confirmed (NOT Hard, NOT in PointClusterLocker)
+  for (int k = 0; k < 3; ++k) {
+    const double t = 0.1 * k;
+    const auto unmatched = tracker.applyBearingOnlyVisionCues(t, {cone});
+    ASSERT_EQ(unmatched.size(), 1u);
+    const auto clusters = locker.extractClustersInBearingCones(
+      makeLongRangeScan(7.0, 0.4), unmatched);
+    ASSERT_EQ(clusters.size(), 1u);
+    EXPECT_NEAR(clusters[0].centroid.x(), 7.0, 0.10);
+
+    MultiModalMeasurement m;
+    m.source = ModalitySource::kLidar;
+    m.position = clusters[0].centroid;
+    m.covariance = clusters[0].covariance;
+    m.confidence = clusters[0].confidence;
+    m.is_vision_guided_cluster = true;
+    m.hri_id = clusters[0].hri_body_id;
+    tracker.processMeasurements(t, {m});
+  }
+
+  auto active_soft = tracker.getActiveTracks();
+  ASSERT_EQ(active_soft.size(), 1u);
+  EXPECT_FALSE(active_soft[0].is_hard_confirmed);
+  EXPECT_LE(active_soft[0].reliability, 0.65);
+  EXPECT_TRUE(tracker.getLockedTrackTargets().empty());  // Lock NOT active while Soft!
+
+  // 2) Person starts walking toward robot (-0.08m per 0.1s = 0.8 m/s in odom) -> Promotes to Hard!
+  for (int k = 3; k < 9; ++k) {
+    const double t = 0.1 * k;
+    const double px = 7.0 - 0.08 * (k - 2);
+    cone.bearing_rad = std::atan2(0.4, px);
+    const auto unmatched = tracker.applyBearingOnlyVisionCues(t, {cone});
+    if (!unmatched.empty()) {
+      const auto clusters = locker.extractClustersInBearingCones(
+        makeLongRangeScan(px, 0.4), unmatched);
+      ASSERT_EQ(clusters.size(), 1u);
+      MultiModalMeasurement m;
+      m.source = ModalitySource::kLidar;
+      m.position = clusters[0].centroid;
+      m.covariance = clusters[0].covariance;
+      m.confidence = clusters[0].confidence;
+      m.is_vision_guided_cluster = true;
+      m.hri_id = clusters[0].hri_body_id;
+      tracker.processMeasurements(t, {m});
+    }
+  }
+
+  auto active_hard = tracker.getActiveTracks();
+  ASSERT_EQ(active_hard.size(), 1u);
+  EXPECT_TRUE(active_hard[0].is_hard_confirmed);
+  EXPECT_EQ(tracker.getLockedTrackTargets().size(), 1u);  // PointClusterLocker now active!
+
+  // 3) Verify a stationary Soft track expires quickly when RGB cone disappears (blocks static chairs)
+  MultiModalMhtTracker soft_expire_tracker;
+  for (int k = 0; k < 3; ++k) {
+    MultiModalMeasurement m;
+    m.source = ModalitySource::kLidar;
+    m.position = Eigen::Vector2d(6.5, 0.2);
+    m.covariance = Eigen::Matrix2d::Identity() * 0.02;
+    m.confidence = 0.75;
+    m.is_vision_guided_cluster = true;
+    m.hri_id = "b0099";
+    soft_expire_tracker.processMeasurements(0.1 * k, {m});
+  }
+  ASSERT_EQ(soft_expire_tracker.getActiveTracks().size(), 1u);
+  EXPECT_FALSE(soft_expire_tracker.getActiveTracks()[0].is_hard_confirmed);
+  // 1.5s later without RGB cone -> must expire!
+  soft_expire_tracker.predict(1.8);
+  EXPECT_TRUE(soft_expire_tracker.getActiveTracks().empty());
+}
+
+TEST(PointClusterLockTest, BearingOnlyVisionDoesNotSpawnGhostTrackOrPullLidarRange)
+{
+  MultiModalMhtTracker tracker;
+  // Create a Hard-confirmed LiDAR track at (7.0, 0.5)
+  for (int k = 0; k < 6; ++k) {
+    MultiModalMeasurement m;
+    m.source = ModalitySource::kLidar;
+    m.position = Eigen::Vector2d(6.0 + 0.2 * k, 0.5);
+    m.covariance = Eigen::Matrix2d::Identity() * 0.01;
+    m.confidence = 0.85;
+    m.is_paired_legs = true;
+    tracker.processMeasurements(0.1 * k, {m});
+  }
+  ASSERT_EQ(tracker.getActiveTracks().size(), 1u);
+  const double lidar_x_before = tracker.getActiveTracks()[0].position.x();
+
+  // Monocular RGB body at same bearing, even if monocular range were 4.0m instead of 7.0m:
+  // 1) Bearing-only cue binds hri_body_id, returns 0 unmatched cones, and keeps exact LiDAR x
+  VisionBearingCone cone;
+  cone.hri_body_id = "b0001";
+  cone.sensor_origin = Eigen::Vector2d::Zero();
+  cone.bearing_rad = std::atan2(0.5, lidar_x_before);
+  cone.half_angle_rad = 0.08;
+  const auto unmatched = tracker.applyBearingOnlyVisionCues(0.55, {cone});
+  EXPECT_TRUE(unmatched.empty());
+
+  // 2) Even if a raw monocular kVisionBody at wrong range 4.0m is fed directly, no ghost track is born!
+  MultiModalMeasurement ghost_m;
+  ghost_m.source = ModalitySource::kVisionBody;
+  ghost_m.is_polar = true;
+  ghost_m.sensor_origin = Eigen::Vector2d::Zero();
+  ghost_m.bearing_rad = cone.bearing_rad;
+  ghost_m.range_m = 4.0;
+  ghost_m.range_std = 0.42;
+  ghost_m.confidence = 0.85;
+  ghost_m.hri_id = "b0001";
+  tracker.processMeasurements(0.56, {ghost_m});
+
+  const auto active = tracker.getActiveTracks();
+  ASSERT_EQ(active.size(), 1u);
+  EXPECT_EQ(active[0].hri_body_id, "b0001");
+  EXPECT_NEAR(active[0].position.x(), lidar_x_before, 0.15);
 }
 
 }  // namespace

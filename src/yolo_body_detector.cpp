@@ -257,65 +257,89 @@ bool YoloBodyDetector::estimate3DGroundPosition(
   double ground_z,
   double nominal_height_m,
   double max_range_m,
-  int bottom_margin_px) noexcept
+  int bottom_margin_px,
+  bool use_ground_plane) noexcept
 {
   if (!K.isValid() || !optical_to_target.matrix().allFinite() || det.bbox_px.height <= 1.0f) {
     return false;
   }
 
-  const double u_center = det.bbox_px.x + 0.5 * det.bbox_px.width;
+  const double u_left = det.bbox_px.x;
+  const double u_right = det.bbox_px.x + det.bbox_px.width;
+  const double u_center = 0.5 * (u_left + u_right);
   const double v_bottom = det.bbox_px.y + det.bbox_px.height;
-  const double v_center = det.bbox_px.y + 0.5 * det.bbox_px.height;
 
-  // Optical frame ray (+Z forward, +X right, +Y down)
-  const Eigen::Vector3d ray_bottom_opt(
-    (u_center - K.cx) / K.fx,
-    (v_bottom - K.cy) / K.fy,
-    1.0);
   const Eigen::Vector3d cam_origin = optical_to_target.translation();
-  const Eigen::Vector3d ray_bottom_target = optical_to_target.linear() * ray_bottom_opt;
+
+  // Horizontal optical rays at v = K.cy (y_opt = 0): immune to camera roll and v_bottom jitter.
+  const Eigen::Vector3d ray_center_horiz_target =
+    optical_to_target.linear() * Eigen::Vector3d((u_center - K.cx) / K.fx, 0.0, 1.0);
+  if (!ray_center_horiz_target.allFinite() ||
+      std::hypot(ray_center_horiz_target.x(), ray_center_horiz_target.y()) < 1e-4)
+  {
+    return false;
+  }
+  const double horiz_bearing = std::atan2(ray_center_horiz_target.y(), ray_center_horiz_target.x());
+
+  const Eigen::Vector3d ray_left_target =
+    optical_to_target.linear() * Eigen::Vector3d((u_left - K.cx) / K.fx, 0.0, 1.0);
+  const Eigen::Vector3d ray_right_target =
+    optical_to_target.linear() * Eigen::Vector3d((u_right - K.cx) / K.fx, 0.0, 1.0);
+  double half_angle = 0.08;
+  if (ray_left_target.allFinite() && ray_right_target.allFinite() &&
+      std::hypot(ray_left_target.x(), ray_left_target.y()) > 1e-4 &&
+      std::hypot(ray_right_target.x(), ray_right_target.y()) > 1e-4)
+  {
+    const double b_left = std::atan2(ray_left_target.y(), ray_left_target.x());
+    const double b_right = std::atan2(ray_right_target.y(), ray_right_target.x());
+    half_angle = std::clamp(0.5 * std::abs(shortestAngularDistance(b_left, b_right)), 0.03, 0.45);
+  }
+
+  det.bearing_rad = horiz_bearing;
+  det.angular_half_width_rad = half_angle;
 
   const bool feet_cropped = (v_bottom >= static_cast<double>(K.height - bottom_margin_px));
 
-  if (!feet_cropped) {
+  if (use_ground_plane && !feet_cropped) {
+    const Eigen::Vector3d ray_bottom_opt(
+      (u_center - K.cx) / K.fx,
+      (v_bottom - K.cy) / K.fy,
+      1.0);
+    const Eigen::Vector3d ray_bottom_target = optical_to_target.linear() * ray_bottom_opt;
     auto hit = intersectRayWithGroundPlane(cam_origin, ray_bottom_target, ground_z, max_range_m);
     if (hit.has_value()) {
-      det.position_target = *hit;
       const Eigen::Vector2d rel(hit->x() - cam_origin.x(), hit->y() - cam_origin.y());
-      det.estimated_range = rel.norm();
-      det.bearing_rad = std::atan2(rel.y(), rel.x());
-      det.used_height_fallback = false;
-      return true;
+      const double dist = rel.norm();
+      if (std::isfinite(dist) && dist > 0.05 && dist <= max_range_m) {
+        det.estimated_range = dist;
+        det.position_target = Eigen::Vector3d(
+          cam_origin.x() + dist * std::cos(horiz_bearing),
+          cam_origin.y() + dist * std::sin(horiz_bearing),
+          ground_z);
+        det.used_height_fallback = false;
+        return true;
+      }
     }
   }
 
-  // Fallback: apparent height depth prior along bbox center ray
+  // Primary (default) / Fallback: apparent height depth prior projected along clean horizontal bearing
   const double z_depth =
     (K.fy * std::max(0.5, nominal_height_m)) / std::max(8.0, static_cast<double>(det.bbox_px.height));
   if (!std::isfinite(z_depth) || z_depth <= 0.15 || z_depth > max_range_m) {
     return false;
   }
 
-  const Eigen::Vector3d pt_center_opt(
-    (u_center - K.cx) / K.fx * z_depth,
-    (v_center - K.cy) / K.fy * z_depth,
-    z_depth);
-  Eigen::Vector3d pt_target = optical_to_target * pt_center_opt;
-  pt_target.z() = ground_z;
-
-  if (!pt_target.allFinite()) {
+  const double u_norm = (u_center - K.cx) / K.fx;
+  const double dist = z_depth * std::hypot(1.0, u_norm);
+  if (!std::isfinite(dist) || dist <= 0.05 || dist > max_range_m) {
     return false;
   }
 
-  const Eigen::Vector2d rel(pt_target.x() - cam_origin.x(), pt_target.y() - cam_origin.y());
-  const double dist = rel.norm();
-  if (dist <= 0.05 || dist > max_range_m) {
-    return false;
-  }
-
-  det.position_target = pt_target;
+  det.position_target = Eigen::Vector3d(
+    cam_origin.x() + dist * std::cos(horiz_bearing),
+    cam_origin.y() + dist * std::sin(horiz_bearing),
+    ground_z);
   det.estimated_range = dist;
-  det.bearing_rad = std::atan2(rel.y(), rel.x());
   det.used_height_fallback = true;
   return true;
 }
@@ -490,7 +514,7 @@ std::vector<BodyDetection2D> YoloBodyDetector::detect(
     estimate3DGroundPosition(
       det, intrinsics, optical_to_target, ground_z,
       config_.nominal_person_height_m, config_.max_detection_range_m,
-      config_.bottom_border_margin_px);
+      config_.bottom_border_margin_px, config_.use_ground_plane_projection);
   }
 
   return detections;

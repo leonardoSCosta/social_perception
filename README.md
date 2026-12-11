@@ -352,7 +352,8 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `ort_num_threads` | `int` | `4` | `[1, 16]` | Número de threads intra-op de CPU usadas pelo ONNX Runtime C++. |
 | `conf_threshold` | `double` | `0.40` | `[0.10, 0.95]` | Confiança mínima YOLO para classe `person`. |
 | `nms_threshold` | `double` | `0.45` | `[0.10, 0.90]` | Limiar IoU do NMS. |
-| `nominal_person_height_m` | `double` | `1.68` | `[1.20, 2.10]` m | Altura humana média usada quando os pés são cortados na base da imagem (`[PINHOLE-H]`). |
+| `use_ground_plane_projection` | `bool` | `false` | — | Se `false` (padrão), usa *bearing* horizontal `(u_center, cy)` imune a *roll/pitch* + `PINHOLE-H` para debug/TF e publica o cone angular no RViz. |
+| `nominal_person_height_m` | `double` | `1.68` | `[1.20, 2.10]` m | Altura humana média usada no cálculo `PINHOLE-H` para visualização/TF. |
 | `max_detection_range_m` | `double` | `10.0` | `[2.0, 25.0]` m | Alcance máximo aceito para projeção 3D monocular. |
 | `bottom_border_margin_px` | `int` | `12` | `[0, 80]` px | Margem inferior em pixels para acionar o *fallback* `[PINHOLE-H]`. |
 | `iou_match_threshold` | `double` | `0.25` | `[0.05, 0.85]` | IoU mínimo quadro-a-quadro para preservar o mesmo `body_id`. |
@@ -403,6 +404,12 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `lock_invalid_scans_to_discard` | `int` | `2` | `[1, 30]` | Scans consecutivos inválidos (em visada limpa) antes de encerrar a pista. |
 | `lock_pos_std` | `double` | `0.07` | `[0.01, 0.40]` m | Desvio-padrão posicional base do centroide voxelizado ($3\text{ cm}$). |
 | `publish_lock_debug_markers` | `bool` | `true` | — | Publica pontos capturados, anel da zona pessoal e contagem `[pts]` em `/social_perception/lock_markers`. |
+| `allow_monocular_track_birth` | `bool` | `false` | — | Se `false` (padrão), a câmera RGB monocular nunca cria pistas isoladas pela distância 2D estimada (elimina fantasmas). |
+| `vision_bearing_gate_margin_rad` | `double` | `0.12` | `[0.02, 0.50]` rad | Margem angular 1D extra em torno da bbox RGB para associação *bearing-only* e busca de clusters LiDAR. |
+| `vision_soft_confirm_hits` | `int` | `3` | `[1, 15]` | Hits para confirmação **Soft** (`[SOFT]`) de cluster LiDAR descoberto no cone RGB (mesmo parado a 6–8 m). |
+| `vision_soft_timeout_sec` | `double` | `1.00` | `[0.20, 5.0]` s | Tempo máximo que uma pista **Soft** sobrevive sem o cone RGB ativo (descarta objetos estáticos). |
+| `vision_hard_min_displacement_m` | `double` | `0.15` | `[0.02, 1.50]` m | Deslocamento líquido mínimo em `odom` (descontando ego-motion) para promover **Soft → Hard** e ativar o `PointClusterLocker`. |
+| `vision_hard_min_speed_m_s` | `double` | `0.12` | `[0.02, 1.00]` m/s | Velocidade mínima em `odom` para promover **Soft → Hard**. |
 
 ---
 

@@ -221,5 +221,139 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
   return results;
 }
 
+std::vector<VisionGuidedCluster> PointClusterLocker::extractClustersInBearingCones(
+  const std::vector<LaserPoint2D> & valid_pts,
+  const std::vector<VisionBearingCone> & cones,
+  const std::vector<Eigen::Vector2d> & exclude_centers,
+  double exclude_radius_m,
+  double angular_margin_rad,
+  const std::vector<OccupancyMapView> & static_maps,
+  const EgoMotionState & ego_motion) const
+{
+  std::vector<VisionGuidedCluster> out;
+  if (cones.empty() || valid_pts.empty()) {
+    return out;
+  }
+
+  const std::vector<Eigen::Vector2d> fg_pts =
+    wall_filter_pipeline_.extractForegroundPoints(valid_pts, static_maps);
+  if (fg_pts.empty()) {
+    return out;
+  }
+
+  const double euclid_d2 =
+    std::max(0.05, config_.euclidean_cluster_dist_m) *
+    std::max(0.05, config_.euclidean_cluster_dist_m);
+  const double excl_r2 = std::max(0.0, exclude_radius_m) * std::max(0.0, exclude_radius_m);
+  const double margin = std::max(0.0, angular_margin_rad);
+  const double max_range = std::max(1.0, config_.max_lock_range_m);
+
+  for (const auto & cone : cones) {
+    if (!cone.sensor_origin.allFinite() || !std::isfinite(cone.bearing_rad)) {
+      continue;
+    }
+    const double max_ang = std::clamp(cone.half_angle_rad + margin, 0.04, 0.60);
+
+    std::vector<Eigen::Vector2d> sector_pts;
+    for (const auto & pt : fg_pts) {
+      if (!pt.allFinite()) {
+        continue;
+      }
+      const Eigen::Vector2d rel = pt - cone.sensor_origin;
+      const double r = rel.norm();
+      if (r < 0.30 || r > max_range) {
+        continue;
+      }
+      const double pt_bearing = std::atan2(rel.y(), rel.x());
+      if (std::abs(shortestAngularDistance(cone.bearing_rad, pt_bearing)) > max_ang) {
+        continue;
+      }
+      bool excluded = false;
+      for (const auto & ex : exclude_centers) {
+        if ((pt - ex).squaredNorm() <= excl_r2) {
+          excluded = true;
+          break;
+        }
+      }
+      if (!excluded) {
+        sector_pts.push_back(pt);
+      }
+    }
+
+    if (static_cast<int>(sector_pts.size()) < config_.min_points) {
+      continue;
+    }
+
+    // Euclidean connected components inside the angular cone
+    std::vector<bool> visited(sector_pts.size(), false);
+    bool found_best = false;
+    double best_score = std::numeric_limits<double>::infinity();
+    VisionGuidedCluster best_cluster;
+
+    for (size_t i = 0; i < sector_pts.size(); ++i) {
+      if (visited[i]) {
+        continue;
+      }
+      std::queue<size_t> q;
+      q.push(i);
+      visited[i] = true;
+
+      std::vector<Eigen::Vector2d> comp;
+      while (!q.empty()) {
+        const size_t u = q.front();
+        q.pop();
+        comp.push_back(sector_pts[u]);
+        for (size_t v = 0; v < sector_pts.size(); ++v) {
+          if (!visited[v] && (sector_pts[u] - sector_pts[v]).squaredNorm() <= euclid_d2) {
+            visited[v] = true;
+            q.push(v);
+          }
+        }
+      }
+
+      const int n_pts = static_cast<int>(comp.size());
+      if (n_pts < config_.min_points || n_pts > config_.max_points) {
+        continue;
+      }
+      const double diam = estimateDiameter(comp);
+      if (diam > config_.max_cluster_diameter_m) {
+        continue;
+      }
+
+      const Eigen::Vector2d centroid = computeVoxelizedCentroid(comp);
+      if (!centroid.allFinite()) {
+        continue;
+      }
+      const Eigen::Vector2d rel_c = centroid - cone.sensor_origin;
+      const double r_c = rel_c.norm();
+      if (r_c < 0.30 || r_c > max_range) {
+        continue;
+      }
+      const double ang_err = std::abs(
+        shortestAngularDistance(cone.bearing_rad, std::atan2(rel_c.y(), rel_c.x())));
+      // Prefer clusters closest to cone center (and slightly prefer nearer foreground occluder)
+      const double score = ang_err * 6.0 + 0.15 * r_c;
+      if (score < best_score) {
+        best_score = score;
+        found_best = true;
+        best_cluster.hri_body_id = cone.hri_body_id;
+        best_cluster.centroid = centroid;
+        best_cluster.covariance = wall_filter_pipeline_.computeEgoMotionAwareCovariance(
+          centroid, std::max(0.08, config_.lock_pos_std_m), ego_motion);
+        best_cluster.range_m = r_c;
+        best_cluster.diameter_m = diam;
+        best_cluster.raw_point_count = n_pts;
+        best_cluster.confidence = std::clamp(0.55 + 0.35 * cone.confidence, 0.50, 0.90);
+      }
+    }
+
+    if (found_best) {
+      out.push_back(std::move(best_cluster));
+    }
+  }
+
+  return out;
+}
+
 }  // namespace social_perception
 

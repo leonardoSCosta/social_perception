@@ -121,7 +121,7 @@ def main() -> int:
     ]
 
     new_cam_xyz = [0.08, 0.0, 1.41]
-    new_cam_rpy = [0.0, 0.05, 0.0]
+    new_cam_rpy = [0.0, 0.08, 0.0]
     optical_frame_rpy = [-1.2091996, 1.2091996, -1.2091996]
 
     tf2_cmd = [

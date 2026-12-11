@@ -211,6 +211,29 @@ public:
       this, "min_birth_separation_m", 0.45,
       "Separacao espacial minima (m) de pistas existentes para criar uma nova pista Tentative.",
       0.15, 1.50);
+    tcfg.allow_monocular_track_birth = declareBoolParam(
+      this, "allow_monocular_track_birth", false,
+      "Se false (padrao), deteccoes monoculares kVisionBody nunca criam pistas isoladas pela distancia 2D imprecisa (evita fantasmas).");
+    tcfg.vision_bearing_gate_margin_rad = declareDoubleParam(
+      this, "vision_bearing_gate_margin_rad", 0.12,
+      "Margem angular 1D (rad) alem da meia-largura da bbox RGB para associar pistas existentes e guiar clusters LiDAR.",
+      0.02, 0.50);
+    tcfg.vision_soft_confirm_hits = declareIntParam(
+      this, "vision_soft_confirm_hits", 3,
+      "Hits necessarios para confirmacao Soft (pessoa parada a 6-8m) de um cluster LiDAR guiado por cone RGB.",
+      1, 15);
+    tcfg.vision_soft_timeout_sec = declareDoubleParam(
+      this, "vision_soft_timeout_sec", 1.00,
+      "Tempo maximo (s) que uma pista Soft sobrevive sem o cone RGB ativo sobre ela (descarta cadeiras/mesas rapidamente).",
+      0.20, 5.0);
+    tcfg.vision_hard_min_displacement_m = declareDoubleParam(
+      this, "vision_hard_min_displacement_m", 0.15,
+      "Deslocamento liquido minimo em odom (m, descontando ego-motion do robo) para promover Soft -> Hard + PointClusterLocker.",
+      0.02, 1.50);
+    tcfg.vision_hard_min_speed_m_s = declareDoubleParam(
+      this, "vision_hard_min_speed_m_s", 0.12,
+      "Velocidade filtrada minima em odom (m/s) para promover Soft -> Hard + PointClusterLocker.",
+      0.02, 1.00);
     tracker_.setConfig(tcfg);
 
     OcclusionConfig ocfg;
@@ -448,6 +471,18 @@ private:
         tcfg.static_wall_clearance_m = p.as_double();
       } else if (name == "min_birth_separation_m") {
         tcfg.min_birth_separation_m = p.as_double();
+      } else if (name == "allow_monocular_track_birth") {
+        tcfg.allow_monocular_track_birth = p.as_bool();
+      } else if (name == "vision_bearing_gate_margin_rad") {
+        tcfg.vision_bearing_gate_margin_rad = p.as_double();
+      } else if (name == "vision_soft_confirm_hits") {
+        tcfg.vision_soft_confirm_hits = static_cast<int>(p.as_int());
+      } else if (name == "vision_soft_timeout_sec") {
+        tcfg.vision_soft_timeout_sec = p.as_double();
+      } else if (name == "vision_hard_min_displacement_m") {
+        tcfg.vision_hard_min_displacement_m = p.as_double();
+      } else if (name == "vision_hard_min_speed_m_s") {
+        tcfg.vision_hard_min_speed_m_s = p.as_double();
       } else if (name == "occlusion_margin_m") {
         ocfg.occlusion_margin_m = p.as_double();
       } else if (name == "max_sensor_range") {
@@ -909,13 +944,21 @@ private:
 
     Eigen::Vector2d cam_origin = Eigen::Vector2d::Zero();
     try {
-      const auto tf_base = tf_buffer_->lookupTransform(
-        target_frame_, "base_link", tf2::TimePointZero, tf2::durationFromSec(0.02));
+      const auto tf_cam = tf_buffer_->lookupTransform(
+        target_frame_, "camera_rgb_top_optical_frame", tf2::TimePointZero, tf2::durationFromSec(0.02));
       cam_origin = Eigen::Vector2d(
-        tf_base.transform.translation.x, tf_base.transform.translation.y);
+        tf_cam.transform.translation.x, tf_cam.transform.translation.y);
     } catch (const tf2::TransformException &) {
+      try {
+        const auto tf_base = tf_buffer_->lookupTransform(
+          target_frame_, "base_link", tf2::TimePointZero, tf2::durationFromSec(0.02));
+        cam_origin = Eigen::Vector2d(
+          tf_base.transform.translation.x, tf_base.transform.translation.y);
+      } catch (const tf2::TransformException &) {
+      }
     }
 
+    std::vector<VisionBearingCone> body_cones;
     std::vector<MultiModalMeasurement> hri_batch;
 
     for (const auto & [bid, body_ptr] : hri_listener_->getBodies()) {
@@ -933,21 +976,23 @@ private:
       }
       const Eigen::Vector2d rel = pos - cam_origin;
       const double r = rel.norm();
-      if (r < 0.15 || r > 10.0) {
+      if (r < 0.15 || r > 12.0) {
         continue;
       }
 
-      MultiModalMeasurement m;
-      m.source = ModalitySource::kVisionBody;
-      m.is_polar = true;
-      m.sensor_origin = cam_origin;
-      m.bearing_rad = std::atan2(rel.y(), rel.x());
-      m.range_m = r;
-      m.bearing_std = 0.035;
-      m.range_std = 0.42;
-      m.confidence = 0.80;
-      m.hri_id = bid;
-      hri_batch.push_back(std::move(m));
+      double half_ang = 0.08;
+      if (const auto roi_opt = body_ptr->roi(); roi_opt.has_value()) {
+        // Horizontal FOV ~1.09 rad (62 deg) -> half angular width from normalized bbox width
+        half_ang = std::clamp(0.5 * static_cast<double>(roi_opt->width) * 1.10, 0.05, 0.40);
+      }
+
+      VisionBearingCone cone;
+      cone.hri_body_id = bid;
+      cone.sensor_origin = cam_origin;
+      cone.bearing_rad = std::atan2(rel.y(), rel.x());
+      cone.half_angle_rad = half_ang;
+      cone.confidence = 0.80;
+      body_cones.push_back(std::move(cone));
     }
 
     for (const auto & [fid, face_ptr] : hri_listener_->getFaces()) {
@@ -1010,9 +1055,63 @@ private:
       }
     }
 
-    if (!hri_batch.empty()) {
+    if (!body_cones.empty() || !hri_batch.empty()) {
       std::lock_guard<std::mutex> lock(tracker_mutex_);
-      tracker_.processMeasurements(now_sec, hri_batch, &occlusion_model_, static_views);
+
+      // 1) Bearing-only 1D association for monocular RGB bodies (never corrupts LiDAR range)
+      if (!body_cones.empty()) {
+        const auto unmatched_cones = tracker_.applyBearingOnlyVisionCues(now_sec, body_cones);
+
+        // 2) For RGB cones without a Hard-confirmed track, discover foreground LiDAR clusters (6-8m)
+        if (!unmatched_cones.empty() && !latest_scan_pts_.empty()) {
+          const auto locked_targets = tracker_.getLockedTrackTargets();
+          std::vector<Eigen::Vector2d> exclude_centers;
+          exclude_centers.reserve(locked_targets.size());
+          for (const auto & lt : locked_targets) {
+            exclude_centers.push_back(lt.predicted_pos);
+          }
+
+          EgoMotionState ego;
+          ego.linear_speed = robot_linear_speed_;
+          ego.angular_speed = robot_angular_speed_;
+          ego.sensor_origin_target = latest_scan_origin_;
+
+          const auto guided_clusters = point_locker_.extractClustersInBearingCones(
+            latest_scan_pts_, unmatched_cones, exclude_centers,
+            point_locker_.getConfig().personal_zone_radius_m,
+            tracker_.getConfig().vision_bearing_gate_margin_rad,
+            static_views, ego);
+
+          if (!guided_clusters.empty()) {
+            std::vector<MultiModalMeasurement> guided_batch;
+            guided_batch.reserve(guided_clusters.size());
+            for (const auto & gc : guided_clusters) {
+              MultiModalMeasurement m;
+              m.source = ModalitySource::kLidar;
+              m.is_polar = false;
+              m.position = gc.centroid;
+              m.covariance = gc.covariance;
+              m.confidence = gc.confidence;
+              m.is_paired_legs = false;
+              m.is_vision_guided_cluster = true;
+              m.hri_id = gc.hri_body_id;
+              guided_batch.push_back(std::move(m));
+            }
+            // Protect already Hard-locked tracks from duplicate association during vision-guided step
+            std::unordered_set<uint64_t> hard_ids;
+            for (const auto & lt : locked_targets) {
+              hard_ids.insert(lt.track_id);
+            }
+            tracker_.processMeasurements(
+              now_sec, guided_batch, &occlusion_model_, static_views,
+              hard_ids.empty() ? nullptr : &hard_ids);
+          }
+        }
+      }
+
+      if (!hri_batch.empty()) {
+        tracker_.processMeasurements(now_sec, hri_batch, &occlusion_model_, static_views);
+      }
     }
   }
 
@@ -1237,6 +1336,7 @@ private:
     for (size_t i = 0; i < tracks.size(); ++i) {
       const auto & t = tracks[i];
       const bool occ = (t.status == TrackStatus::kOccluded);
+      const bool soft = (t.status == TrackStatus::kConfirmed && !t.is_hard_confirmed);
 
       visualization_msgs::msg::Marker body;
       body.header = header;
@@ -1251,10 +1351,13 @@ private:
       body.scale.x = 0.42;
       body.scale.y = 0.42;
       body.scale.z = 1.70;
-      body.color.r = occ ? 1.0f : 0.15f;
-      body.color.g = occ ? 0.65f : 0.80f;
-      body.color.b = occ ? 0.10f : 0.95f;
-      body.color.a = occ ? 0.45f : 0.80f;
+      if (occ) {
+        body.color.r = 1.0f; body.color.g = 0.65f; body.color.b = 0.10f; body.color.a = 0.45f;
+      } else if (soft) {
+        body.color.r = 0.95f; body.color.g = 0.90f; body.color.b = 0.20f; body.color.a = 0.55f;
+      } else {
+        body.color.r = 0.15f; body.color.g = 0.80f; body.color.b = 0.95f; body.color.a = 0.80f;
+      }
       body.lifetime = rclcpp::Duration::from_seconds(0.25);
       ma.markers.push_back(body);
 
@@ -1294,7 +1397,7 @@ private:
       label.color.g = 1.0f;
       label.color.b = 1.0f;
       label.color.a = 1.0f;
-      label.text = t.name + (occ ? " [OCC]" : "");
+      label.text = t.name + (occ ? " [OCC]" : (soft ? " [SOFT]" : ""));
       label.lifetime = rclcpp::Duration::from_seconds(0.25);
       ma.markers.push_back(label);
     }

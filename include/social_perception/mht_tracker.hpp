@@ -58,6 +58,7 @@ struct MultiModalMeasurement
 
   double confidence = 0.7;
   bool is_paired_legs = false;
+  bool is_vision_guided_cluster = false;  // Foreground LiDAR cluster discovered inside an RGB bearing cone
   std::string hri_id;                     // Optional body_id, face_id, or person_id
   std::optional<double> observed_yaw_rad; // E.g. from face gaze / person TF
 };
@@ -73,6 +74,7 @@ struct TrackedPedestrian
 
   TrackStatus status = TrackStatus::kTentative;
   VisibilityState visibility = VisibilityState::kVisible;
+  bool is_hard_confirmed = false;  // False while Soft-confirmed (stationary vision-guided at long range)
 
   Eigen::Vector2d position = Eigen::Vector2d::Zero();
   Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
@@ -123,6 +125,14 @@ struct MhtTrackerConfig
   double max_occluded_Hold_time_sec = 3.00;
   double static_wall_clearance_m = 0.12;         // Kill occluded coasting tracks entering static map walls
   double min_birth_separation_m = 0.45;
+
+  // Bearing-Only Monocular Fusion & Soft -> Hard Vision-Guided Confirmation
+  bool allow_monocular_track_birth = false;      // Prevent ghost tracks from inaccurate monocular range
+  double vision_bearing_gate_margin_rad = 0.12;  // Extra 1D angular gating margin around RGB bbox cone
+  int vision_soft_confirm_hits = 3;              // Hits for Soft confirmation of stationary vision-guided LiDAR cluster
+  double vision_soft_timeout_sec = 1.00;         // Expire Soft track quickly if RGB cone stops seeing it
+  double vision_hard_min_displacement_m = 0.15;  // Net odom displacement to promote Soft -> Hard (+ PointClusterLocker)
+  double vision_hard_min_speed_m_s = 0.12;       // Min odom speed to promote Soft -> Hard
 };
 
 /**
@@ -160,6 +170,16 @@ public:
     const LaserOcclusionModel * occlusion_model = nullptr,
     const std::vector<OccupancyMapView> & static_maps = {},
     const std::unordered_set<uint64_t> * externally_handled_track_ids = nullptr);
+
+  /**
+   * @brief Associate monocular RGB body detections by 1D bearing only (never modifying LiDAR range).
+   * Marks matched tracks as vision-supported, links hri_body_id, and returns cones that did NOT
+   * match an already Hard-confirmed/Occluded track (so LiDAR cone extraction can discover/track
+   * long-range 6-8m pedestrians).
+   */
+  std::vector<VisionBearingCone> applyBearingOnlyVisionCues(
+    double timestamp_sec,
+    const std::vector<VisionBearingCone> & cones);
 
   /**
    * @brief Retrieve Confirmed / Occluded tracks from the best hypothesis world as
@@ -213,9 +233,11 @@ private:
     int consecutive_invalid_lock_scans = 0;
     bool seen_lidar = false;
     bool seen_vision = false;
+    bool is_hard_confirmed = false;
 
     double creation_time_sec = 0.0;
     double last_update_time_sec = 0.0;
+    double last_vision_time_sec = -1e9;
 
     double heading_yaw = 0.0;
     bool has_heading = false;

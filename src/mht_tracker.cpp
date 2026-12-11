@@ -79,7 +79,19 @@ void MultiModalMhtTracker::predict(double timestamp_sec)
           t.has_heading = true;
         }
       }
+
+      // Soft-confirmed vision-guided tracks expire promptly if the RGB cone stops seeing them
+      if (t.status == TrackStatus::kConfirmed && !t.is_hard_confirmed &&
+          (timestamp_sec - t.last_vision_time_sec) > config_.vision_soft_timeout_sec)
+      {
+        t.status = TrackStatus::kDeleted;
+      }
     }
+    w.tracks.erase(
+      std::remove_if(
+        w.tracks.begin(), w.tracks.end(),
+        [](const TrackHypothesisState & trk) { return trk.status == TrackStatus::kDeleted; }),
+      w.tracks.end());
   }
 }
 
@@ -148,8 +160,16 @@ MultiModalMhtTracker::TrackHypothesisState MultiModalMhtTracker::createNewTrack(
 
   if (meas.source == ModalitySource::kLidar) {
     trk.seen_lidar = true;
+    if (meas.is_vision_guided_cluster) {
+      trk.seen_vision = true;
+      trk.last_vision_time_sec = timestamp_sec;
+      if (!meas.hri_id.empty()) {
+        trk.hri_body_id = meas.hri_id;
+      }
+    }
   } else {
     trk.seen_vision = true;
+    trk.last_vision_time_sec = timestamp_sec;
     if (meas.source == ModalitySource::kVisionBody) {
       trk.hri_body_id = meas.hri_id;
     } else if (meas.source == ModalitySource::kVisionFace) {
@@ -164,11 +184,13 @@ MultiModalMhtTracker::TrackHypothesisState MultiModalMhtTracker::createNewTrack(
     trk.has_heading = true;
   }
 
-  // Only confirm on hit 1 if vision-backed AND hits_to_confirm <= 1; LiDAR-only must prove motion
-  if (trk.seen_vision && config_.hits_to_confirm <= 1) {
+  // Only confirm on hit 1 if vision-backed (non-vision-guided) AND hits_to_confirm <= 1
+  if (trk.seen_vision && !meas.is_vision_guided_cluster && config_.hits_to_confirm <= 1) {
     trk.status = TrackStatus::kConfirmed;
+    trk.is_hard_confirmed = true;
   } else {
     trk.status = TrackStatus::kTentative;
+    trk.is_hard_confirmed = false;
   }
   return trk;
 }
@@ -193,8 +215,16 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
 
   if (meas.source == ModalitySource::kLidar) {
     trk.seen_lidar = true;
+    if (meas.is_vision_guided_cluster) {
+      trk.seen_vision = true;
+      trk.last_vision_time_sec = timestamp_sec;
+      if (!meas.hri_id.empty()) {
+        trk.hri_body_id = meas.hri_id;
+      }
+    }
   } else {
     trk.seen_vision = true;
+    trk.last_vision_time_sec = timestamp_sec;
     if (meas.source == ModalitySource::kVisionBody && !meas.hri_id.empty()) {
       trk.hri_body_id = meas.hri_id;
     } else if (meas.source == ModalitySource::kVisionFace && !meas.hri_id.empty()) {
@@ -207,6 +237,8 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
   const Eigen::Vector2d pos = trk.filter.position();
   const Eigen::Vector2d vel = trk.filter.velocity();
   const double speed = vel.norm();
+  const Eigen::Vector2d disp_vec = pos - trk.birth_position;
+  const double net_disp = disp_vec.norm();
 
   if (speed >= config_.stationary_speed_threshold) {
     const double motion_yaw = std::atan2(vel.y(), vel.x());
@@ -219,21 +251,40 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
     trk.has_heading = true;
   }
 
+  const double vision_hard_req_disp =
+    config_.vision_hard_min_displacement_m +
+    config_.turn_displacement_penalty_gain * robot_angular_speed_;
+  const bool vision_hard_moved =
+    (net_disp >= vision_hard_req_disp) && (speed >= config_.vision_hard_min_speed_m_s);
+
   // Track Lifecycle: Once Confirmed (or recovering from Occluded), keep Confirmed even if person stops!
   if (trk.status == TrackStatus::kConfirmed || trk.status == TrackStatus::kOccluded) {
     trk.status = TrackStatus::kConfirmed;
+    if (!trk.is_hard_confirmed) {
+      if (vision_hard_moved ||
+          (meas.source == ModalitySource::kLidar && meas.is_paired_legs) ||
+          meas.source == ModalitySource::kHriPerson)
+      {
+        trk.is_hard_confirmed = true;
+      }
+    }
   } else if (trk.status == TrackStatus::kTentative) {
-    if (trk.seen_vision) {
-      // Vision-validated candidate (YOLO body or libhri face/person): allowed to confirm even stationary!
+    if (trk.seen_vision && meas.is_vision_guided_cluster) {
+      // Vision-guided long-range LiDAR cluster: Soft-confirm stationary, Hard-confirm once moving!
+      if (trk.total_hits >= config_.vision_soft_confirm_hits) {
+        trk.status = TrackStatus::kConfirmed;
+        trk.is_hard_confirmed = vision_hard_moved;
+      }
+    } else if (trk.seen_vision) {
+      // Vision-validated candidate (LiDAR PAIR + vision or libhri face/person): Hard confirm!
       const bool multimodal_fast =
         trk.seen_lidar && (trk.total_hits >= config_.confirm_Immediately_if_multimodal);
       if (multimodal_fast || trk.total_hits >= config_.hits_to_confirm) {
         trk.status = TrackStatus::kConfirmed;
+        trk.is_hard_confirmed = true;
       }
     } else {
       // LiDAR-only candidate: require true coherent net displacement + velocity to block static table legs/corners!
-      const Eigen::Vector2d disp_vec = pos - trk.birth_position;
-      const double net_disp = disp_vec.norm();
       const double req_disp =
         config_.min_lidar_displacement_to_confirm +
         config_.turn_displacement_penalty_gain * robot_angular_speed_;
@@ -252,6 +303,7 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
           coherent_direction)
       {
         trk.status = TrackStatus::kConfirmed;
+        trk.is_hard_confirmed = true;
       } else {
         // Recycle immobile LiDAR-only tentative candidates so static furniture never accumulates
         const double age = std::max(0.0, timestamp_sec - trk.creation_time_sec);
@@ -263,7 +315,8 @@ void MultiModalMhtTracker::updateTrackWithMeasurement(
   }
 
   const double boost = (trk.seen_lidar && trk.seen_vision) ? 0.16 : 0.10;
-  trk.reliability = std::clamp(trk.reliability + boost * meas.confidence, 0.2, 0.99);
+  const double max_rel = (trk.status == TrackStatus::kConfirmed && !trk.is_hard_confirmed) ? 0.65 : 0.99;
+  trk.reliability = std::clamp(trk.reliability + boost * meas.confidence, 0.2, max_rel);
 }
 
 void MultiModalMhtTracker::applyMissedDetection(
@@ -277,6 +330,16 @@ void MultiModalMhtTracker::applyMissedDetection(
   const double dt_miss = std::max(0.0, timestamp_sec - trk.last_update_time_sec);
   if (trk.status == TrackStatus::kTentative) {
     if (trk.consecutive_misses >= 2 || dt_miss > 0.35) {
+      trk.status = TrackStatus::kDeleted;
+    }
+    return;
+  }
+
+  if (trk.status == TrackStatus::kConfirmed && !trk.is_hard_confirmed) {
+    // Soft-confirmed tracks do not coast under long [OCC] and expire promptly without RGB support
+    if ((timestamp_sec - trk.last_vision_time_sec) > config_.vision_soft_timeout_sec ||
+        dt_miss > config_.max_visible_miss_time_sec)
+    {
       trk.status = TrackStatus::kDeleted;
     }
     return;
@@ -521,6 +584,9 @@ void MultiModalMhtTracker::processMeasurements(
         if (meas.confidence < 0.35) {
           continue;
         }
+        if (meas.source == ModalitySource::kVisionBody && !config_.allow_monocular_track_birth) {
+          continue;
+        }
 
         Eigen::Vector2d cand_pos = meas.position;
         if (meas.is_polar) {
@@ -645,6 +711,7 @@ std::vector<TrackedPedestrian> MultiModalMhtTracker::getActiveTracks() const
     ped.hri_face_id = t.hri_face_id;
     ped.status = t.status;
     ped.visibility = t.visibility;
+    ped.is_hard_confirmed = t.is_hard_confirmed;
     ped.position = t.filter.position();
     ped.velocity = t.filter.velocity();
     ped.covariance = t.filter.covariance();
@@ -660,6 +727,84 @@ std::vector<TrackedPedestrian> MultiModalMhtTracker::getActiveTracks() const
   return out;
 }
 
+std::vector<VisionBearingCone> MultiModalMhtTracker::applyBearingOnlyVisionCues(
+  double timestamp_sec,
+  const std::vector<VisionBearingCone> & cones)
+{
+  std::vector<VisionBearingCone> unmatched_for_lidar_discovery;
+  if (!std::isfinite(timestamp_sec) || cones.empty()) {
+    return unmatched_for_lidar_discovery;
+  }
+  predict(timestamp_sec);
+
+  std::vector<bool> matched_hard_in_best(cones.size(), false);
+
+  for (size_t wi = 0; wi < worlds_.size(); ++wi) {
+    auto & world = worlds_[wi];
+    for (size_t ci = 0; ci < cones.size(); ++ci) {
+      const auto & cone = cones[ci];
+      if (!cone.sensor_origin.allFinite() || !std::isfinite(cone.bearing_rad)) {
+        continue;
+      }
+      const double gate = std::clamp(
+        cone.half_angle_rad + config_.vision_bearing_gate_margin_rad, 0.06, 0.65);
+
+      int best_idx = -1;
+      double best_score = std::numeric_limits<double>::infinity();
+
+      for (size_t ti = 0; ti < world.tracks.size(); ++ti) {
+        const auto & trk = world.tracks[ti];
+        if (trk.status == TrackStatus::kDeleted) {
+          continue;
+        }
+        const Eigen::Vector2d rel = trk.filter.position() - cone.sensor_origin;
+        const double r = rel.norm();
+        if (r < 0.20 || r > 12.0) {
+          continue;
+        }
+        const double trk_bearing = std::atan2(rel.y(), rel.x());
+        const double ang_err = std::abs(shortestAngularDistance(cone.bearing_rad, trk_bearing));
+        if (ang_err > gate) {
+          continue;
+        }
+
+        double score = ang_err;
+        if (!cone.hri_body_id.empty() && trk.hri_body_id == cone.hri_body_id) {
+          score -= 0.05;
+        }
+        if (trk.is_hard_confirmed) {
+          score -= 0.02;
+        }
+        if (score < best_score) {
+          best_score = score;
+          best_idx = static_cast<int>(ti);
+        }
+      }
+
+      if (best_idx >= 0) {
+        auto & trk = world.tracks[static_cast<size_t>(best_idx)];
+        trk.seen_vision = true;
+        trk.last_vision_time_sec = timestamp_sec;
+        if (!cone.hri_body_id.empty()) {
+          trk.hri_body_id = cone.hri_body_id;
+        }
+        if (wi == 0 && trk.is_hard_confirmed &&
+            (trk.status == TrackStatus::kConfirmed || trk.status == TrackStatus::kOccluded))
+        {
+          matched_hard_in_best[ci] = true;
+        }
+      }
+    }
+  }
+
+  for (size_t ci = 0; ci < cones.size(); ++ci) {
+    if (!matched_hard_in_best[ci]) {
+      unmatched_for_lidar_discovery.push_back(cones[ci]);
+    }
+  }
+  return unmatched_for_lidar_discovery;
+}
+
 std::vector<LockTrackTarget> MultiModalMhtTracker::getLockedTrackTargets() const
 {
   std::vector<LockTrackTarget> targets;
@@ -670,7 +815,9 @@ std::vector<LockTrackTarget> MultiModalMhtTracker::getLockedTrackTargets() const
   const auto & best_world = worlds_.front();
   targets.reserve(best_world.tracks.size());
   for (const auto & t : best_world.tracks) {
-    if (t.status != TrackStatus::kConfirmed && t.status != TrackStatus::kOccluded) {
+    if ((t.status != TrackStatus::kConfirmed && t.status != TrackStatus::kOccluded) ||
+        !t.is_hard_confirmed)
+    {
       continue;
     }
     const Eigen::Matrix4d cov = t.filter.covariance();

@@ -66,6 +66,26 @@ struct LockClusterResult
   std::vector<Eigen::Vector2d> cluster_points;
 };
 
+struct VisionBearingCone
+{
+  std::string hri_body_id;
+  Eigen::Vector2d sensor_origin = Eigen::Vector2d::Zero();
+  double bearing_rad = 0.0;
+  double half_angle_rad = 0.10;
+  double confidence = 0.80;
+};
+
+struct VisionGuidedCluster
+{
+  std::string hri_body_id;
+  Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
+  Eigen::Matrix2d covariance = Eigen::Matrix2d::Identity() * 0.01;
+  double range_m = 0.0;
+  double diameter_m = 0.0;
+  int raw_point_count = 0;
+  double confidence = 0.70;
+};
+
 /**
  * @brief Track-Guided Point-Cluster Locker.
  *
@@ -85,6 +105,19 @@ public:
   std::vector<LockClusterResult> extractLockedClusters(
     const std::vector<LaserPoint2D> & valid_pts,
     const std::vector<LockTrackTarget> & targets,
+    const std::vector<OccupancyMapView> & static_maps = {},
+    const EgoMotionState & ego_motion = EgoMotionState{}) const;
+
+  /**
+   * @brief Extract human-sized foreground LiDAR clusters inside monocular RGB bearing cones
+   * (enables long-range 6-8m person discovery where strict 2-leg geometric detection fails).
+   */
+  std::vector<VisionGuidedCluster> extractClustersInBearingCones(
+    const std::vector<LaserPoint2D> & valid_pts,
+    const std::vector<VisionBearingCone> & cones,
+    const std::vector<Eigen::Vector2d> & exclude_centers = {},
+    double exclude_radius_m = 0.55,
+    double angular_margin_rad = 0.08,
     const std::vector<OccupancyMapView> & static_maps = {},
     const EgoMotionState & ego_motion = EgoMotionState{}) const;
 

@@ -98,6 +98,9 @@ public:
       this, "nms_threshold", 0.45,
       "Limiar de IoU do Non-Maximum Suppression (NMS) para suprimir caixas sobrepostas.",
       0.10, 0.90));
+    cfg.use_ground_plane_projection = declareBoolParam(
+      this, "use_ground_plane_projection", false,
+      "Ativa intersecao raio-solo [GROUND] para a distancia 3D (false usa PINHOLE-H + bearing horizontal imune a roll/pitch).");
     cfg.nominal_person_height_m = declareDoubleParam(
       this, "nominal_person_height_m", 1.68,
       "Altura humana nominal H_nom (m) usada no fallback pinhole (fy * H_nom / h_px) quando os pes saem pela borda inferior.",
@@ -232,6 +235,8 @@ private:
         cfg.conf_threshold = static_cast<float>(p.as_double());
       } else if (name == "nms_threshold") {
         cfg.nms_threshold = static_cast<float>(p.as_double());
+      } else if (name == "use_ground_plane_projection") {
+        cfg.use_ground_plane_projection = p.as_bool();
       } else if (name == "nominal_person_height_m") {
         cfg.nominal_person_height_m = p.as_double();
       } else if (name == "max_detection_range_m") {
@@ -407,7 +412,7 @@ private:
     }
     if (pub_dbg_mk && has_tf) {
       publishDebugMarkers(
-        msg->header.stamp, optical_to_target.translation(), detections);
+        msg->header.stamp, optical_to_target.translation(), ground_z_in_target, detections);
     }
 
     const auto t1 = std::chrono::steady_clock::now();
@@ -468,6 +473,7 @@ private:
   void publishDebugMarkers(
     const builtin_interfaces::msg::Time & stamp,
     const Eigen::Vector3d & cam_origin_target,
+    double ground_z_target,
     const std::vector<BodyDetection2D> & detections)
   {
     visualization_msgs::msg::MarkerArray ma;
@@ -477,11 +483,66 @@ private:
     clear.action = visualization_msgs::msg::Marker::DELETEALL;
     ma.markers.push_back(clear);
 
+    double cone_range = 8.5;
+    {
+      std::lock_guard<std::mutex> lock(detector_mutex_);
+      cone_range = std::clamp(detector_.getConfig().max_detection_range_m, 2.0, 12.0);
+    }
+
     for (size_t i = 0; i < detections.size(); ++i) {
       const auto & det = detections[i];
       if (!det.position_target.has_value()) {
         continue;
       }
+
+      // Angular bearing cone projected onto the floor plane (visual cue for LiDAR alignment)
+      visualization_msgs::msg::Marker cone;
+      cone.header.stamp = stamp;
+      cone.header.frame_id = target_frame_;
+      cone.ns = "body_bearing_cones";
+      cone.id = static_cast<int>(i);
+      cone.type = visualization_msgs::msg::Marker::LINE_LIST;
+      cone.action = visualization_msgs::msg::Marker::ADD;
+      cone.pose.orientation.w = 1.0;
+      cone.scale.x = 0.025;
+      cone.color.r = 0.0f;
+      cone.color.g = 0.90f;
+      cone.color.b = 1.0f;
+      cone.color.a = 0.70f;
+      cone.lifetime = rclcpp::Duration::from_seconds(0.30);
+
+      const double b_left = det.bearing_rad + det.angular_half_width_rad;
+      const double b_right = det.bearing_rad - det.angular_half_width_rad;
+      geometry_msgs::msg::Point c0, c_left, c_right;
+      c0.x = cam_origin_target.x();
+      c0.y = cam_origin_target.y();
+      c0.z = ground_z_target + 0.06;
+      c_left.x = c0.x + cone_range * std::cos(b_left);
+      c_left.y = c0.y + cone_range * std::sin(b_left);
+      c_left.z = c0.z;
+      c_right.x = c0.x + cone_range * std::cos(b_right);
+      c_right.y = c0.y + cone_range * std::sin(b_right);
+      c_right.z = c0.z;
+      cone.points.push_back(c0);
+      cone.points.push_back(c_left);
+      cone.points.push_back(c0);
+      cone.points.push_back(c_right);
+
+      constexpr int kArcSteps = 10;
+      for (int s = 0; s < kArcSteps; ++s) {
+        const double a0 = b_right + (b_left - b_right) * (static_cast<double>(s) / kArcSteps);
+        const double a1 = b_right + (b_left - b_right) * (static_cast<double>(s + 1) / kArcSteps);
+        geometry_msgs::msg::Point pa, pb;
+        pa.x = c0.x + cone_range * std::cos(a0);
+        pa.y = c0.y + cone_range * std::sin(a0);
+        pa.z = c0.z;
+        pb.x = c0.x + cone_range * std::cos(a1);
+        pb.y = c0.y + cone_range * std::sin(a1);
+        pb.z = c0.z;
+        cone.points.push_back(pa);
+        cone.points.push_back(pb);
+      }
+      ma.markers.push_back(cone);
 
       visualization_msgs::msg::Marker cyl;
       cyl.header.stamp = stamp;

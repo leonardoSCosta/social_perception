@@ -70,6 +70,7 @@ body_detector_2d_node:
     ort_num_threads: 4
     conf_threshold: 0.40
     nms_threshold: 0.45
+    use_ground_plane_projection: false
     nominal_person_height_m: 1.68
     max_detection_range_m: 10.0
     bottom_border_margin_px: 12
@@ -124,6 +125,14 @@ pedestrian_tracker_node:
     max_occluded_hold_time_sec: 3.00
     static_wall_clearance_m: 0.12
     min_birth_separation_m: 0.6
+
+    # Bearing-Only Monocular RGB Fusion & Soft -> Hard Long-Range (6-8m) Confirmation
+    allow_monocular_track_birth: false
+    vision_bearing_gate_margin_rad: 0.12
+    vision_soft_confirm_hits: 3
+    vision_soft_timeout_sec: 1.00
+    vision_hard_min_displacement_m: 0.15
+    vision_hard_min_speed_m_s: 0.12
 
     # LaserScan Raycasting Occlusion & Group Detection
     occlusion_margin_m: 0.25

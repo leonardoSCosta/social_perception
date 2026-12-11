@@ -78,7 +78,7 @@ TEST(YoloPostprocessAndProjectionTest, Projects150cmCameraRayToGroundAndHandlesH
   det_visible_feet.bbox_px = cv::Rect2f(290.0f, 215.0f, 60.0f, 208.333f);  // v_bottom = 423.333
 
   ASSERT_TRUE(YoloBodyDetector::estimate3DGroundPosition(
-    det_visible_feet, K, optical_to_odom, 0.0, 1.68, 10.0, 12));
+    det_visible_feet, K, optical_to_odom, 0.0, 1.68, 10.0, 12, true));
   EXPECT_FALSE(det_visible_feet.used_height_fallback);
   ASSERT_TRUE(det_visible_feet.position_target.has_value());
   EXPECT_NEAR(det_visible_feet.position_target->x(), 4.58, 0.05);
@@ -88,10 +88,26 @@ TEST(YoloPostprocessAndProjectionTest, Projects150cmCameraRayToGroundAndHandlesH
   BodyDetection2D det_horizontal;
   det_horizontal.bbox_px = cv::Rect2f(290.0f, 40.0f, 60.0f, 200.0f);  // v_bottom = 240.0 -> parallel ray
   ASSERT_TRUE(YoloBodyDetector::estimate3DGroundPosition(
-    det_horizontal, K, optical_to_odom, 0.0, 1.68, 10.0, 12));
+    det_horizontal, K, optical_to_odom, 0.0, 1.68, 10.0, 12, true));
   EXPECT_TRUE(det_horizontal.used_height_fallback);
   ASSERT_TRUE(det_horizontal.position_target.has_value());
   EXPECT_TRUE(det_horizontal.position_target->allFinite());
+
+  // Default mode (use_ground_plane = false): horizontal bearing from (u_center, cy) is immune to
+  // camera pitch/roll and produces accurate angular_half_width_rad from bbox width.
+  Eigen::Isometry3d tilted_cam = Eigen::Isometry3d::Identity();
+  tilted_cam.translate(Eigen::Vector3d(0.08, 0.0, 1.41));
+  tilted_cam.rotate(Eigen::AngleAxisd(0.08, Eigen::Vector3d::UnitY()));   // +4.6 deg pitch
+  tilted_cam.rotate(Eigen::AngleAxisd(0.05, Eigen::Vector3d::UnitX()));   // +2.9 deg roll
+  tilted_cam.rotate(R_opt);
+
+  BodyDetection2D det_bearing;
+  det_bearing.bbox_px = cv::Rect2f(290.0f, 150.0f, 60.0f, 310.0f);  // centered at u = 320 = cx
+  ASSERT_TRUE(YoloBodyDetector::estimate3DGroundPosition(
+    det_bearing, K, tilted_cam, 0.0, 1.68, 10.0, 12, false));
+  EXPECT_TRUE(det_bearing.used_height_fallback);
+  EXPECT_NEAR(det_bearing.bearing_rad, 0.0, 0.02);  // Must stay centered despite pitch + roll!
+  EXPECT_NEAR(det_bearing.angular_half_width_rad, std::atan2(30.0, 550.0), 0.01);
 }
 
 TEST(YoloPostprocessAndProjectionTest, LoadsBundledYolov8nAndVerifiesInputShape)
