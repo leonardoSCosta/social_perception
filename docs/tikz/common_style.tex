@@ -1,0 +1,81 @@
+% Shared publication-grade IEEE / Okabe-Ito colorblind-safe TikZ & PGFPlots style
+\usepackage{amsmath,amssymb,bm}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{
+  arrows.meta,
+  calc,
+  decorations.pathreplacing,
+  fit,
+  backgrounds,
+  positioning,
+  shapes.geometric,
+  shapes.misc,
+  patterns
+}
+
+% Okabe-Ito colorblind-safe palette
+\definecolor{cBlue}{HTML}{0072B2}
+\definecolor{cOrange}{HTML}{D55E00}
+\definecolor{cTeal}{HTML}{009E73}
+\definecolor{cAmber}{HTML}{E69F00}
+\definecolor{cPurple}{HTML}{CC79A7}
+\definecolor{cCyan}{HTML}{56B4E9}
+\definecolor{cSlate}{HTML}{334155}
+\definecolor{cLightGray}{HTML}{F1F5F9}
+\definecolor{cMidGray}{HTML}{CBD5E1}
+\definecolor{cDarkGray}{HTML}{475569}
+
+% Consistent typography & box styles
+\tikzset{
+  >=Stealth,
+  every node/.style={font=\footnotesize},
+  paneltitle/.style={font=\footnotesize\bfseries, text=cSlate, anchor=west},
+  modbox/.style={
+    rectangle, rounded corners=3pt, draw=cSlate, line width=0.8pt,
+    fill=white, align=center, inner sep=4pt, minimum height=0.72cm
+  },
+  sensorbox/.style={
+    modbox, draw=cBlue, fill=cBlue!8, text=cSlate
+  },
+  nodegroup/.style={
+    rectangle, rounded corners=5pt, draw=cMidGray, line width=0.9pt,
+    fill=cLightGray!70, inner sep=7pt
+  },
+  outbox/.style={
+    modbox, draw=cTeal, fill=cTeal!10, text=cSlate
+  },
+  flow/.style={
+    ->, line width=0.85pt, draw=cSlate
+  },
+  dashedflow/.style={
+    ->, line width=0.75pt, draw=cDarkGray, densely dashed
+  },
+  fsmstate/.style={
+    rectangle, rounded corners=6pt, draw=cSlate, line width=0.9pt,
+    align=center, inner sep=5pt, minimum width=2.2cm, minimum height=0.82cm,
+    font=\footnotesize\bfseries
+  },
+  eqbox/.style={
+    rectangle, rounded corners=2pt, draw=cMidGray, fill=white,
+    inner sep=3pt, font=\scriptsize, align=left
+  }
+}
+
+\pgfplotsset{
+  ieeeplot/.style={
+    grid=both,
+    major grid style={draw=cMidGray!70, line width=0.4pt},
+    minor grid style={draw=cMidGray!35, line width=0.25pt},
+    axis line style={draw=cSlate, line width=0.7pt},
+    tick style={draw=cSlate, line width=0.5pt},
+    tick label style={font=\scriptsize, text=cSlate},
+    label style={font=\footnotesize, text=cSlate},
+    title style={font=\small\bfseries, text=cSlate},
+    legend style={
+      font=\scriptsize, draw=cMidGray, fill=white, fill opacity=0.92,
+      text opacity=1, rounded corners=2pt, inner sep=2pt
+    }
+  }
+}

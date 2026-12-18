@@ -1,0 +1,108 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= PANEL (a): ADAPTIVE PERSONAL GATE + VORONOI + EUCLIDEAN =================
+  \node[paneltitle] at (0, 6.25) {(a) Personal Gate ($r_{\text{eff}}$) \& Voronoi Partition};
+
+  \begin{scope}[shift={(0.2, 0.4)}]
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.2,-0.2) rectangle (6.8,5.5);
+
+    \fill[cMidGray!70] (0.0, 4.75) rectangle (6.6, 5.30);
+    \draw[cDarkGray, line width=1.0pt] (0.0, 4.75) -- (6.6, 4.75);
+    \foreach \x in {0.4, 0.9, 1.4, 1.9, 2.4, 2.9, 3.4, 3.9, 4.4, 4.9, 5.4, 5.9, 6.3} {
+      \draw[cOrange, line width=0.7pt] (\x-0.06, 4.63) -- (\x+0.06, 4.75);
+      \draw[cOrange, line width=0.7pt] (\x-0.06, 4.75) -- (\x+0.06, 4.63);
+    }
+    \node[font=\tiny\bfseries, text=cSlate] at (3.3, 5.03) {Pre-Filtered Static Wall (\texttt{/map} + IEPF $\ge 0.45\,\text{m}$)};
+
+    \coordinate (T1) at (2.15, 2.85);
+    \coordinate (T2) at (4.55, 2.65);
+
+    \draw[cBlue, line width=1.0pt, fill=cBlue!8] (T1) circle (1.52);
+    \draw[cTeal, line width=1.0pt, fill=cTeal!8] (T2) circle (1.42);
+
+    \coordinate (MidT) at ($(T1)!0.5!(T2)$);
+    \draw[cPurple, line width=1.2pt, densely dashed]
+      ($(MidT)+(85:1.85)$) -- ($(MidT)+(-95:1.85)$);
+    \node[font=\tiny\bfseries, text=cPurple, fill=white, inner sep=1.5pt, rounded corners=1pt]
+      at ($(MidT)+(-95:1.68)$) {Voronoi bisector};
+
+    \fill[cBlue] (T1) circle (2.2pt) node[above left, font=\scriptsize\bfseries, text=cBlue] {$\hat{\mathbf{p}}_1$};
+    \fill[cTeal] (T2) circle (2.2pt) node[above right, font=\scriptsize\bfseries, text=cTeal] {$\hat{\mathbf{p}}_2$};
+
+    \draw[->, cBlue, line width=0.8pt] (T1) -- ++(210:1.52) node[midway, above left, font=\tiny, text=cBlue] {$r_{\text{eff},1}$};
+
+    \foreach \p in {(1.70,2.65),(1.82,2.55),(1.95,2.58),(2.05,2.68),(2.45,2.52),(2.58,2.62),(2.68,2.74)} {
+      \fill[cBlue] \p circle (1.7pt);
+    }
+    \draw[cBlue, line width=0.9pt, dotted] (2.05,2.68) -- (2.45,2.52);
+    \node[font=\tiny, text=cBlue, below] at (2.25, 2.40) {$d_{\text{euclid}} \le 0.35\,\text{m}$};
+
+    \foreach \p in {(4.25,2.45),(4.38,2.62),(4.50,2.50),(4.62,2.68),(4.78,2.54),(4.90,2.48)} {
+      \fill[cTeal] \p circle (1.7pt);
+    }
+
+    \node[eqbox, anchor=south west] at (0.0, 0.0) {%
+      $r_{\text{eff}} = \operatorname{clamp}(r_{\text{zone}} + k_\sigma \sigma_{\text{pos}},\; 0.50,\; 0.85)\,\text{m}$\\
+      Valid if $N \in [3, 500]$ and $D \le 0.85\,\text{m}$};
+  \end{scope}
+
+  % ================= PANEL (b): EXACT 3cm VOXELIZED CENTROID VS BIASED RAW MEAN =================
+  \node[paneltitle] at (7.45, 6.25) {(b) $3\,\text{cm}$ Voxelized Centroid vs. Biased Raw Mean};
+
+  \begin{scope}[shift={(7.65, 0.4)}]
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.2,-0.2) rectangle (6.8,5.5);
+
+    \begin{scope}[shift={(0.55, 1.75)}]
+      \draw[cMidGray!80, step=0.55] (0,0) grid (5.5, 3.3);
+
+      \foreach \gx/\gy in {1/2, 1/3, 2/2} {
+        \fill[cBlue!18, draw=cBlue, line width=0.7pt] (\gx*0.55, \gy*0.55) rectangle ++(0.55, 0.55);
+      }
+      \foreach \gx/\gy in {7/2, 7/3, 8/2} {
+        \fill[cTeal!18, draw=cTeal, line width=0.7pt] (\gx*0.55, \gy*0.55) rectangle ++(0.55, 0.55);
+      }
+
+      \foreach \px/\py in {0.65/1.22, 0.72/1.35, 0.80/1.48, 0.88/1.30, 0.95/1.50,
+                          0.68/1.75, 0.76/1.88, 0.85/1.98, 0.96/1.82,
+                          1.18/1.25, 1.30/1.40, 1.45/1.32} {
+        \fill[cBlue] (\px, \py) circle (1.5pt);
+      }
+      \node[font=\tiny\bfseries, text=cBlue, above] at (1.15, 2.30) {Dense leg (12 pts, 3 voxels)};
+
+      \foreach \px/\py in {4.05/1.35, 4.10/1.85, 4.62/1.35} {
+        \fill[cTeal] (\px, \py) circle (1.7pt);
+      }
+      \node[font=\tiny\bfseries, text=cTeal, above] at (4.30, 2.30) {Sparse leg (3 pts, 3 voxels)};
+
+      % Exact Raw Mean (biased left)
+      \coordinate (RawMean) at (1.60, 1.54);
+      \draw[cOrange, line width=1.3pt] ($(RawMean)+(-0.11,-0.11)$) -- ($(RawMean)+(0.11,0.11)$);
+      \draw[cOrange, line width=1.3pt] ($(RawMean)+(-0.11,0.11)$) -- ($(RawMean)+(0.11,-0.11)$);
+      \draw[<-, cOrange, line width=0.7pt] ($(RawMean)+(0,-0.16)$) -- (0.95, 0.58)
+        node[below, font=\tiny\bfseries, text=cOrange, fill=white, inner sep=1pt] {Raw mean (biased)};
+
+      % Exact Voxelized Centroid (dead center)
+      \coordinate (VoxMean) at (2.60, 1.54);
+      \fill[cPurple] (VoxMean) circle (2.8pt);
+      \draw[cPurple, line width=0.9pt] (VoxMean) circle (5pt);
+      \draw[<-, cPurple, line width=0.7pt] ($(VoxMean)+(0.05,-0.18)$) -- (3.45, 0.58)
+        node[below, font=\tiny\bfseries, text=cPurple, fill=white, inner sep=1pt] {$\mathbf{c}_{\text{voxel}}$ (unbiased)};
+
+      % Shift arrow
+      \draw[<->, cDarkGray, line width=0.8pt] (1.70, 1.54) -- (2.44, 1.54);
+      \node[font=\tiny, text=cDarkGray, above] at (2.07, 1.60) {bias removed};
+
+      % Grid scale label cleanly at bottom-right of grid
+      \draw[<->, cSlate, line width=0.7pt] (4.95, -0.14) -- (5.50, -0.14) node[midway, below, font=\tiny] {$3\,\text{cm}$};
+    \end{scope}
+
+    \node[eqbox, anchor=south west] at (0.05, 0.02) {%
+      $\mathbf{c}_{\text{voxel}} = \dfrac{1}{|\mathcal{V}|}\displaystyle\sum_{v \in \mathcal{V}}\left(\frac{1}{|v|}\sum_{\mathbf{p}\in v}\mathbf{p}\right)$ \quad ($\Delta v = 0.03\,\text{m}$)};
+  \end{scope}
+
+\end{tikzpicture}
+\end{document}

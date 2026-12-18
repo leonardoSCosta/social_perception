@@ -1,0 +1,95 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= PANEL (a): BEARING-ONLY ASSOCIATION & 6-8m CONE DISCOVERY =================
+  \node[paneltitle] at (0, 6.80) {(a) Bearing-Only Fusion \& 6--8\,m Discovery};
+
+  \begin{scope}[shift={(0.25, 0.40)}]
+    % Generous container so ALL texts & cones stay strictly inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (7.35,6.05);
+
+    \coordinate (Rob) at (6.45, 3.05);
+    \draw[cTeal, line width=1.0pt, fill=cTeal!12] ($(Rob)+(-0.30,-0.22)$) rectangle ($(Rob)+(0.30,0.22)$);
+    \node[font=\tiny\bfseries, text=cSlate, below=0.24cm] at (Rob) {Robot};
+
+    % ---- Case 1 (Top cone): Matched to existing Hard track ----
+    \fill[cCyan!20] (Rob) -- ++(154:5.5) arc (154:166:5.5) -- cycle;
+    \draw[cBlue, line width=0.8pt] (Rob) -- ++(154:5.5);
+    \draw[cBlue, line width=0.8pt] (Rob) -- ++(166:5.5);
+    \draw[cBlue, line width=0.8pt, densely dashdotted] (Rob) -- ++(160:5.5);
+
+    \coordinate (HardP) at ($(Rob)+(160:4.75)$);
+    \draw[cTeal, line width=1.1pt, fill=cTeal!22] (HardP) circle (0.36);
+    \fill[cTeal] (HardP) circle (2pt);
+    \node[font=\tiny\bfseries, text=cTeal, above=0.38cm] at (HardP) {\texttt{p0001} (Hard, $7.0\,\text{m}$)};
+
+    \coordinate (GhostP) at ($(Rob)+(160:2.55)$);
+    \draw[cOrange, densely dashed, line width=0.9pt] (GhostP) circle (0.22);
+    \draw[cOrange, line width=1.0pt] ($(GhostP)+(-0.14,-0.14)$) -- ($(GhostP)+(0.14,0.14)$);
+    \draw[cOrange, line width=1.0pt] ($(GhostP)+(-0.14,0.14)$) -- ($(GhostP)+(0.14,-0.14)$);
+    \node[font=\tiny, text=cOrange, below=0.25cm, align=center] at (GhostP) {Monocular range ($3.8\,\text{m}$)\\\textbf{No ghost birth!}};
+
+    \node[font=\tiny\bfseries, text=cBlue, anchor=west] at (0.05, 5.65) {Case 1: Matches Hard track $\to$ 1D bearing link (\texttt{hri\_body\_id})};
+
+    % ---- Case 2 (Bottom cone): Unmatched cone discovers 5-pt cluster at 7m ----
+    \fill[cAmber!20] (Rob) -- ++(194:5.5) arc (194:206:5.5) -- cycle;
+    \draw[cAmber, line width=0.9pt] (Rob) -- ++(194:5.5);
+    \draw[cAmber, line width=0.9pt] (Rob) -- ++(206:5.5);
+    \draw[cAmber, line width=0.8pt, densely dashdotted] (Rob) -- ++(200:5.5);
+
+    \coordinate (SoftP) at ($(Rob)+(200:4.55)$);
+    \foreach \dx/\dy in {-0.12/-0.05, -0.04/0.06, 0.03/-0.03, 0.09/0.05, 0.14/-0.02} {
+      \fill[cOrange] ($(SoftP)+(\dx,\dy)$) circle (1.5pt);
+    }
+    \draw[cAmber, line width=1.1pt, densely dashed] (SoftP) circle (0.32);
+    \node[font=\tiny\bfseries, text=cAmber, above=0.35cm, align=center] at (SoftP) {\texttt{p0002 [SOFT]}\\5 sparse LiDAR pts ($7.0\,\text{m}$)};
+
+    \draw[cDarkGray, line width=1.5pt] (0.55, 0.72) -- (6.05, 0.72);
+    \node[font=\tiny, text=cDarkGray, below=0.04cm] at (3.30, 0.72) {Filtered static wall (IEPF + \texttt{/map})};
+
+    \node[font=\tiny\bfseries, text=cAmber, anchor=west] at (0.05, 0.05) {Case 2: Unmatched cone $\to$ \texttt{extractClustersInBearingCones}};
+  \end{scope}
+
+  % ================= PANEL (b): SOFT -> HARD LIFECYCLE STATE MACHINE =================
+  \node[paneltitle] at (8.10, 6.80) {(b) Two-Tier Soft $\to$ Hard Confirmation \& Occlusion FSM};
+
+  \begin{scope}[shift={(8.35, 0.40)}]
+    % Generous container so ALL dashed return lines & labels stay strictly inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (9.85,6.05);
+
+    \node[fsmstate, draw=cDarkGray, fill=white, minimum width=2.0cm] (tent) at (1.70, 5.20) {Tentative};
+    \node[fsmstate, draw=cAmber, fill=cAmber!18, text=cSlate, minimum width=2.7cm] (soft) at (1.70, 2.95) {ConfirmedSoft\\{\scriptsize\texttt{[SOFT]}, $\text{rel}\le 0.65$, no Lock}};
+    \node[fsmstate, draw=cTeal, fill=cTeal!18, text=cSlate, minimum width=2.8cm] (hard) at (7.50, 3.90) {ConfirmedHard\\{\scriptsize\texttt{PointClusterLocker} ON}};
+    \node[fsmstate, draw=cOrange, fill=cOrange!18, text=cSlate, minimum width=2.2cm] (occ) at (7.50, 1.55) {Occluded\\{\scriptsize\texttt{[OCC]}, $\gamma{=}0.88$}};
+    \node[fsmstate, draw=cSlate, fill=cMidGray!60, minimum width=1.8cm] (del) at (1.70, 0.90) {Deleted};
+
+    % Tentative -> ConfirmedSoft
+    \draw[flow] (tent) -- node[left, font=\tiny, align=right] {Vision cone\\$3$ hits (static)} (soft);
+
+    % Tentative -> ConfirmedHard
+    \draw[flow] (tent.east) -| node[pos=0.35, above, font=\tiny, align=center] {\texttt{PAIR}+Vision, or LiDAR motion\\($\Delta d \ge d_{\min}+k_\omega|\omega_{\text{rob}}|$)} (hard.north);
+
+    % ConfirmedSoft -> ConfirmedHard
+    \draw[flow, draw=cTeal, line width=1.1pt] (soft.east) -- ++(0.32,0) |- (hard.west);
+    \node[font=\tiny\bfseries, text=cTeal, align=center, fill=cLightGray!35, inner sep=1.5pt]
+      at (4.70, 3.20) {Motion in \texttt{odom}:\\$\Delta d \ge 0.15 + k_\omega|\omega|$\\\& $v \ge 0.12\,\text{m/s}$ (or \texttt{PAIR})};
+
+    % ConfirmedSoft -> Deleted
+    \draw[flow, draw=cOrange] (soft) -- node[left, font=\tiny, align=right, text=cOrange] {No RGB cone\\$> 1.0\,\text{s}$} (del);
+
+    % ConfirmedHard <-> Occluded
+    \draw[flow] ($(hard.south)+(-0.40,0)$) -- node[left, font=\tiny, align=right] {Raycast\\occluded} ($(occ.north)+(-0.40,0)$);
+    \draw[flow, draw=cTeal] ($(occ.north)+(0.40,0)$) -- node[right, font=\tiny, align=left, text=cTeal] {Re-associated\\(same ID)} ($(hard.south)+(0.40,0)$);
+
+    % Occluded -> Deleted
+    \draw[flow, draw=cDarkGray] (occ.west) -- ++(-0.65,0) |- node[pos=0.78, above, font=\tiny] {$>3.0\,\text{s}$ or hits \texttt{/map} wall} (del.east);
+
+    % Hard -> Deleted (strictly inside bottom & right margins of gray box!)
+    \draw[dashedflow] (hard.east) -- ++(0.55,0) -- ++(0,-3.65) -| node[pos=0.25, below, font=\tiny] {Clear-LOS miss / $N{>}500$} (del.south);
+  \end{scope}
+
+\end{tikzpicture}
+\end{document}

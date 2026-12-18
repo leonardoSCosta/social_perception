@@ -57,4 +57,5 @@ doc/html/
 VENV
 *.pt
 .cache
+docs/.build/
 compile_commands.json

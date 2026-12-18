@@ -1,0 +1,95 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= PANEL (a): SR-EKF CHOLESKY CYCLE & CHI-SQUARE GATING =================
+  \node[paneltitle] at (0, 6.35) {(a) SR-EKF (Cholesky $S_k$) \& $\chi^2_{2,0.99}$ Gating};
+
+  \begin{scope}[shift={(0.25, 0.40)}]
+    % Generous gray container so Predict & Update boxes have comfortable left/right padding
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (7.30,5.60);
+
+    \node[modbox, draw=cBlue, fill=cBlue!8, minimum width=2.75cm] (pred) at (1.60, 4.78) {%
+      \textbf{Predict} ($F(\Delta t), Q(\Delta t)$)\\{\scriptsize $\mathbf{x}_{k|k-1},\; S_{k|k-1}$}};
+    \node[modbox, draw=cTeal, fill=cTeal!10, minimum width=2.75cm] (upd) at (5.45, 4.78) {%
+      \textbf{Update} (QR / Cholesky)\\{\scriptsize $P_k = S_k S_k^T$ (SPD)}};
+
+    \draw[flow, draw=cBlue] (pred.east) -- (upd.west);
+    \draw[flow, draw=cTeal] (upd.south) -- ++(0,-0.32) -| (pred.south);
+
+    % Mahalanobis gating geometry
+    \coordinate (PredP) at (2.40, 2.38);
+    \begin{scope}[shift={(PredP)}, rotate=20]
+      \draw[cBlue, line width=1.1pt, fill=cBlue!10] (0,0) ellipse (1.65 and 0.98);
+      \draw[cBlue!70, densely dashed, line width=0.75pt] (0,0) ellipse (0.80 and 0.48);
+      \node[font=\tiny, text=cBlue] at (0, -0.74) {$d_M^2 \le 9.2103$ ($99\%$)};
+    \end{scope}
+
+    \fill[cBlue] (PredP) circle (2.2pt) node[below left, font=\scriptsize\bfseries, text=cBlue] {$\hat{\mathbf{z}}_i$};
+
+    \coordinate (Zin) at (3.15, 2.75);
+    \fill[cTeal] (Zin) circle (2.2pt) node[above=0.06cm, font=\scriptsize\bfseries, text=cTeal] {$\mathbf{z}_1$ (accepted)};
+    \draw[->, cTeal, line width=0.95pt] (PredP) -- (Zin) node[midway, above left, font=\tiny, text=cTeal] {$\boldsymbol{\nu}_{i1}$};
+
+    \coordinate (Zout) at (5.65, 2.80);
+    \draw[cOrange, line width=1.2pt] ($(Zout)+(-0.10,-0.10)$) -- ($(Zout)+(0.10,0.10)$);
+    \draw[cOrange, line width=1.2pt] ($(Zout)+(-0.10,0.10)$) -- ($(Zout)+(0.10,-0.10)$);
+    \node[font=\scriptsize, text=cOrange, below=0.10cm, align=center] at (Zout) {$\mathbf{z}_2$ (gated out)\\$d_M^2 > \gamma_{\chi^2}$};
+
+    \node[eqbox, anchor=south west] at (0.05, 0.02) {%
+      $d_M^2(i,j) = \boldsymbol{\nu}_{ij}^T S_{ij}^{-1} \boldsymbol{\nu}_{ij} \le 9.2103$ (LLT solve)\\
+      $C_{ij} = \tfrac{1}{2}\big(d_M^2(i,j) + \ln\det(2\pi S_{ij})\big)$};
+  \end{scope}
+
+  % ================= PANEL (b): MURTY K-BEST MHT HYPOTHESIS TREE & N-SCAN PRUNING =================
+  \node[paneltitle] at (8.05, 6.35) {(b) Murty $K$-Best MHT Tree \& $N$-Scan Pruning};
+
+  \begin{scope}[shift={(8.30, 0.40)}]
+    % Generous gray container so Murty box & H21 stay strictly inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (8.00,5.60);
+
+    \begin{scope}[shift={(0.12, 3.85)}]
+      \draw[cBlue, line width=1.1pt, ->] (0.0, 0.15) -- (1.85, 1.25) node[right, font=\tiny\bfseries, text=cBlue] {\texttt{p0001}};
+      \draw[cPurple, line width=1.1pt, ->] (0.0, 1.25) -- (1.85, 0.15) node[right, font=\tiny\bfseries, text=cPurple] {\texttt{p0002}};
+      \fill[cAmber!40, draw=cAmber, densely dashed] (0.92, 0.70) circle (0.26);
+      \node[font=\tiny, text=cDarkGray, above] at (0.92, 1.00) {Crossing ($t_k$)};
+    \end{scope}
+
+    \node[eqbox, anchor=north east] at (7.75, 5.42) {%
+      \textbf{Murty (1968):} $K{=}10$ best worlds\\
+      Normalized via \textit{log-sum-exp}\\
+      Committed root after $N{=}6$ scans};
+
+    \node[font=\tiny\bfseries, text=cDarkGray] at (0.35, 3.10) {$t_{k-1}$};
+    \node[font=\tiny\bfseries, text=cDarkGray] at (0.35, 1.95) {$t_k$};
+    \node[font=\tiny\bfseries, text=cDarkGray] at (0.35, 0.70) {$t_{k+1}$};
+
+    \node[modbox, draw=cBlue, fill=cBlue!12, minimum width=1.7cm, minimum height=0.52cm, font=\tiny\bfseries]
+      (W0) at (4.05, 3.10) {$W_0$ (Root)};
+
+    \node[modbox, draw=cTeal, fill=cTeal!15, minimum width=2.15cm, minimum height=0.55cm, font=\tiny]
+      (W1) at (2.25, 1.95) {$H_1$: $(1{\to}z_1,\;2{\to}z_2)$\\$\ell_1 = -1.2$};
+    \node[modbox, draw=cOrange, fill=cOrange!10, minimum width=2.15cm, minimum height=0.55cm, font=\tiny]
+      (W2) at (5.85, 1.95) {$H_2$: $(1{\to}z_2,\;2{\to}z_1)$\\$\ell_2 = -2.9$ (switch)};
+
+    \node[modbox, draw=cTeal, fill=cTeal!22, minimum width=2.20cm, minimum height=0.58cm, font=\tiny\bfseries]
+      (W11) at (1.95, 0.70) {$H_{11}$ (MAP Best)\\$w = 0.89$ (kept)};
+    \node[modbox, draw=cMidGray, fill=white, minimum width=1.45cm, minimum height=0.52cm, font=\tiny, text=cDarkGray]
+      (W12) at (4.10, 0.70) {$H_{12}$\\$w = 0.08$};
+    \node[modbox, draw=cOrange!70, fill=cOrange!8, densely dashed, minimum width=2.05cm, minimum height=0.55cm, font=\tiny, text=cOrange]
+      (W21) at (6.45, 0.70) {$H_{21}$ (Pruned)\\$w = 0.03$ ($N$-scan)};
+
+    \draw[flow, draw=cTeal, line width=1.1pt] (W0) -- (W1);
+    \draw[flow, draw=cOrange] (W0) -- (W2);
+    \draw[flow, draw=cTeal, line width=1.1pt] (W1) -- (W11);
+    \draw[flow, draw=cDarkGray] (W1) -- (W12);
+    \draw[dashedflow, draw=cOrange] (W2) -- (W21);
+
+    \draw[cOrange, line width=1.2pt] (6.10, 1.33) ++(-0.14,-0.14) -- ++(0.28,0.28);
+    \draw[cOrange, line width=1.2pt] (6.10, 1.33) ++(-0.14,0.14) -- ++(0.28,-0.28);
+  \end{scope}
+
+\end{tikzpicture}
+\end{document}

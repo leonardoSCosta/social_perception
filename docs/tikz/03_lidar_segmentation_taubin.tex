@@ -1,0 +1,122 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= PANEL (a): DIETMAYER + IEPF + L-CORNER STUB REJECTION =================
+  \node[paneltitle] at (0, 6.25) {(a) Dietmayer, IEPF \& L-Corner Rejection};
+
+  \begin{scope}[shift={(0.25, 0.4)}]
+    % Generous gray container so ALL texts stay strictly inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (7.85,5.50);
+
+    \coordinate (Wa) at (0.85, 4.30);
+    \coordinate (Wk) at (4.10, 4.30);
+    \coordinate (Wb) at (4.10, 3.05);
+
+    \draw[cDarkGray, densely dashed, line width=0.8pt] (Wa) -- (Wb);
+    \coordinate (Proj) at ($(Wa)!(Wk)!(Wb)$);
+    \draw[<->, cOrange, line width=1.0pt] (Proj) -- (Wk);
+    \node[font=\scriptsize\bfseries, text=cOrange, anchor=east] at ($(Proj)!0.45!(Wk)+(-0.18,-0.20)$) {$d_\perp(\mathbf{p}_{k^*}) > \varepsilon_{\text{IEPF}}$};
+
+    \draw[cOrange, line width=1.5pt] (Wa) -- (Wk);
+    \foreach \x in {0.85, 1.175, 1.50, 1.825, 2.15, 2.475, 2.80, 3.125, 3.45, 3.775, 4.10} {
+      \fill[cOrange] (\x, 4.30) circle (1.5pt);
+    }
+    \node[font=\scriptsize\bfseries, text=cOrange, anchor=west] at (0.15, 4.88) {Rejected Wall ($L \ge 0.45\,\text{m}$, $\text{RMSE} \le 2.8\,\text{cm}$)};
+
+    \draw[cAmber, line width=1.5pt] (Wk) -- (Wb);
+    \foreach \y in {4.05, 3.80, 3.55, 3.30, 3.05} {
+      \fill[cAmber] (4.10, \y) circle (1.5pt);
+    }
+    \draw[cAmber, densely dotted, line width=0.9pt] (Wk) circle (0.45);
+    \node[font=\scriptsize, text=cAmber, anchor=west, align=left] at (4.65, 3.55) {\textbf{L-Corner Stub}\\$|\Delta\text{idx}| \le 4$\\$d \le 0.15\,\text{m}$};
+
+    \node[font=\scriptsize, text=cSlate, below left] at (Wa) {$\mathbf{p}_a$};
+    \node[font=\scriptsize, text=cSlate, above right] at ($(Wk)+(0.08,0.04)$) {$\mathbf{p}_{k^*}$};
+    \node[font=\scriptsize, text=cSlate, below left] at (Wb) {$\mathbf{p}_b$};
+
+    \coordinate (LegL) at (2.40, 1.75);
+    \coordinate (LegR) at (3.55, 1.65);
+
+    \draw[<->, cBlue, line width=0.85pt, densely dotted] (Wb) -- (LegR);
+    \node[font=\tiny, text=cBlue, fill=white, inner sep=1.5pt, rounded corners=1pt] at (4.45, 2.30) {$\Delta d > c_0 + c_1 \min(r_i,r_{i-1})$};
+
+    \foreach \ang in {205, 225, 245, 265, 285, 305, 325} {
+      \fill[cTeal] ($(LegL)+(\ang:0.32)$) circle (1.6pt);
+      \fill[cTeal] ($(LegR)+(\ang:0.32)$) circle (1.6pt);
+    }
+    \draw[cTeal!70, dashed, line width=0.7pt] (LegL) circle (0.45);
+    \draw[cTeal!70, dashed, line width=0.7pt] (LegR) circle (0.45);
+    \node[font=\scriptsize\bfseries, text=cTeal] at (2.98, 0.98) {Surviving Foreground Leg Clusters};
+
+    \node[eqbox, anchor=south west] at (0.05, 0.02) {%
+      \textbf{Order:} Full-scan IEPF wall removal $\to$ post-seg. \texttt{/map} filter};
+  \end{scope}
+
+  % ================= PANEL (b): TAUBIN SVD CIRCLE FIT & PAIR + FRONTAL DENSE =================
+  \node[paneltitle] at (8.55, 6.25) {(b) Taubin SVD Fit, Pairing \& Dense Frontal Legs};
+
+  \begin{scope}[shift={(8.80, 0.4)}]
+    % Generous gray container so ALL titles and boxes stay strictly inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (8.30,5.50);
+
+    \node[font=\scriptsize\bfseries, text=cSlate, anchor=west] at (0.0, 5.10) {Mid-range bipedal shins (Taubin algebraic SVD fit):};
+
+    \coordinate (C1) at (1.35, 3.98);
+    \coordinate (C2) at (3.35, 3.88);
+    \coordinate (Mid) at ($(C1)!0.5!(C2)$);
+
+    \draw[cBlue, line width=1.1pt] (C1) circle (0.55);
+    \draw[cBlue, line width=1.1pt] (C2) circle (0.55);
+    \fill[cBlue] (C1) circle (1.8pt) node[above left, font=\tiny, text=cBlue] {$\mathbf{c}_1$};
+    \fill[cBlue] (C2) circle (1.8pt) node[above right, font=\tiny, text=cBlue] {$\mathbf{c}_2$};
+
+    \draw[->, cBlue, line width=0.75pt] (C1) -- ++(35:0.55) node[midway, above left, font=\tiny, text=cBlue] {$R$};
+
+    \foreach \ang/\dr in {205/0.02, 222/-0.03, 240/0.02, 258/-0.02, 275/0.03, 293/-0.01, 312/0.02, 330/-0.02} {
+      \fill[cTeal] ($(C1)+(\ang:{0.55+\dr})$) circle (1.5pt);
+      \fill[cTeal] ($(C2)+(\ang:{0.55-\dr})$) circle (1.5pt);
+    }
+
+    \draw[<->, cPurple, line width=0.95pt] (C1) -- (C2);
+    \fill[cPurple] (Mid) circle (2.3pt);
+    \node[font=\tiny\bfseries, text=cPurple, above=0.04cm] at (Mid) {$\mathbf{p}_{\text{pair}}$};
+    \node[font=\tiny, text=cPurple, below=0.58cm] at (Mid) {$d_{ij} \in [0.10, 0.50]\,\text{m}$};
+
+    \node[eqbox, anchor=west] at (4.25, 3.90) {%
+      $M_k = [z_k{-}\bar{z},\, u_{x,k},\, u_{y,k}]$\\
+      $\mathbf{c} = \bar{\mathbf{p}} - \frac{1}{2A}[B,C]^T$\\
+      $R = \sqrt{\frac{B^2+C^2}{4A^2}+\bar{z}}$};
+
+    \draw[cMidGray, dashed] (0.0, 2.82) -- (7.55, 2.82);
+
+    \node[font=\scriptsize\bfseries, text=cSlate, anchor=west] at (0.0, 2.50) {Close-range ($<1\,\text{m}$) dense frontal segments (\texttt{DenseBoost}):};
+
+    \draw[cTeal, line width=2.0pt] (0.65, 1.52) .. controls (1.15, 1.45) .. (1.95, 1.49);
+    \draw[cTeal, line width=2.0pt] (2.65, 1.49) .. controls (3.25, 1.44) .. (3.95, 1.52);
+
+    \draw[->, cBlue, line width=0.8pt] (0.65, 1.52) -- (0.65, 1.98);
+    \draw[->, cBlue, line width=0.8pt] (1.95, 1.49) -- (1.95, 1.98);
+    \draw[->, cBlue, line width=0.8pt] (2.65, 1.49) -- (2.65, 1.98);
+    \draw[->, cBlue, line width=0.8pt] (3.95, 1.52) -- (3.95, 1.98);
+    \node[font=\tiny, text=cBlue, anchor=west] at (0.05, 2.14) {Clean depth jumps at both edges (\texttt{boundary\_jump\_score} $= 1.0$)};
+
+    \draw[<->, cDarkGray, line width=0.7pt] (0.65, 1.22) -- (1.95, 1.22) node[midway, below, font=\tiny] {$W \in [0.075, 0.32]\,\text{m}$};
+    \draw[<->, cDarkGray, line width=0.7pt] (2.65, 1.22) -- (3.95, 1.22) node[midway, below, font=\tiny] {$\le 350\,\text{pts}$};
+
+    \fill[cPurple] (2.30, 1.50) circle (2.3pt);
+    \node[font=\tiny\bfseries, text=cPurple, below=0.03cm] at (2.30, 1.48) {PAIR};
+
+    \node[eqbox, anchor=west] at (4.40, 1.25) {%
+      Shallow curvature\\
+      ($R > 2.2\,R_{\max}$) kept\\
+      if isolated $\implies$ \texttt{PAIR}};
+
+    \node[font=\tiny, text=cDarkGray, anchor=south west] at (0.0, 0.02) {%
+      Flat walls ($L \ge 0.45\,\text{m}$) remain rejected by IEPF before Taubin.};
+  \end{scope}
+
+\end{tikzpicture}
+\end{document}

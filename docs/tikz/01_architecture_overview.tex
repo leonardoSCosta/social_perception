@@ -1,0 +1,87 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}[node distance=0.45cm and 0.65cm]
+
+  % ================= COLUMN 1: SENSORS =================
+  \node[sensorbox, minimum width=3.1cm] (scan) {\textbf{2D Horizontal LiDAR}\\{\scriptsize $z \approx 0.20\,\text{m}$, $10\,\text{Hz}$}\\{\scriptsize\ttfamily /base\_scan\_front\_filtered}};
+  \node[sensorbox, minimum width=3.1cm, below=0.35cm of scan] (odom) {\textbf{EKF Odometry}\\{\scriptsize $60\,\text{Hz}$ ($v_{\text{rob}}, \omega_{\text{rob}}$)}\\{\scriptsize\ttfamily /odometry/filtered}};
+  \node[sensorbox, minimum width=3.1cm, below=0.35cm of odom] (map) {\textbf{Static Map \& Keepout}\\{\scriptsize\ttfamily /map}, {\scriptsize\ttfamily /keepout\_filter\_mask}};
+  \node[sensorbox, minimum width=3.1cm, below=0.35cm of map] (rgb) {\textbf{Top RGB Camera}\\{\scriptsize $z \approx 1.41\,\text{m}$, $320{\times}320$}\\{\scriptsize\ttfamily /camera\_rgb\_top/image\_raw}};
+  \node[sensorbox, minimum width=3.1cm, below=0.35cm of rgb] (rgbd) {\textbf{RGB-D / Ext. ROS4HRI}\\{\scriptsize Depth 2D ($30\,\text{cm}$) / Faces}\\{\scriptsize\ttfamily /humans/faces/*}};
+
+  % ================= COLUMN 2: DETECTORS =================
+  \node[modbox, minimum width=3.45cm, right=1.75cm of scan, yshift=0.15cm] (deskew) {\textbf{SLERP Deskewing}\\{\scriptsize $[t_{\text{start}}, t_{\text{end}}]$ in \texttt{odom}}};
+  \node[modbox, minimum width=3.45cm, below=0.28cm of deskew] (iepf) {\textbf{Dietmayer + IEPF}\\{\scriptsize Wall \& L-Corner Rejection}\\{\scriptsize + Post-Seg. Map Filter}};
+  \node[modbox, minimum width=3.45cm, below=0.28cm of iepf] (taubin) {\textbf{Taubin SVD + Pairing}\\{\scriptsize Dense Frontal Leg Support}\\{\scriptsize + Ego-Motion $\Sigma_{\text{LiDAR}}$}};
+
+  \node[modbox, minimum width=3.45cm, below=0.90cm of taubin] (ort) {\textbf{ONNX Runtime C++ 1.19}\\{\scriptsize YOLOv8n ($320{\times}320$, opset 12)}\\{\scriptsize CPU + NMS + 2D IoU IDs}};
+  \node[modbox, minimum width=3.45cm, below=0.28cm of ort] (bearing) {\textbf{Horizontal Bearing Cone}\\{\scriptsize $(u_{\text{center}}, c_y)$ Roll/Pitch-Free}\\{\scriptsize $\beta \pm \Delta\beta_{\text{bbox}}$ + TF \texttt{body\_<id>}}};
+
+  % ================= COLUMN 3: TRACKER =================
+  \node[modbox, minimum width=3.85cm, right=1.85cm of deskew, yshift=-0.1cm] (lock) {\textbf{PointClusterLocker} {\scriptsize(Hard)}\\{\scriptsize Personal Zone $r_{\text{eff}}$ + Voronoi}\\{\scriptsize Euclidean + $3\,\text{cm}$ Voxel Centroid}};
+  \node[modbox, minimum width=3.85cm, below=0.32cm of lock] (bassoc) {\textbf{1D Bearing-Only Fusion}\\{\scriptsize No Monocular Ghost Births}\\{\scriptsize + 6--8\,m Cone LiDAR Discovery}};
+  \node[modbox, minimum width=3.85cm, below=0.32cm of bassoc] (mht) {\textbf{Murty $K$-Best MHT + SR-EKF}\\{\scriptsize $\chi^2_{2,0.99}$ Gating + $N$-Scan Pruning}\\{\scriptsize Cholesky $S_k$ ($P_k = S_k S_k^T$)}};
+  \node[modbox, minimum width=3.85cm, below=0.32cm of mht] (fsm) {\textbf{Soft $\to$ Hard FSM \& [OCC]}\\{\scriptsize Ego-Motion Comp. Confirmation}\\{\scriptsize $O(1)$ Polar Raycast + Wall Prune}};
+  \node[modbox, minimum width=3.85cm, below=0.32cm of fsm] (grp) {\textbf{F-Formation Group Detector}\\{\scriptsize Kendon \textit{O-Space} \& \textit{p-Space}}};
+
+  % ================= COLUMN 4: OUTPUTS =================
+  \node[outbox, minimum width=3.15cm, right=1.35cm of mht, yshift=0.75cm] (prox) {\textbf{Proxemic Costmap}\\{\scriptsize\ttfamily nav2\_proxemic\_layer}\\{\scriptsize Dual-Gaussian $\Phi_i(q)$ + \textit{O-Space}}};
+  \node[outbox, minimum width=3.15cm, below=0.45cm of prox] (ctrl) {\textbf{Social Controller}\\{\scriptsize Nav2 MPPI Controller}\\{\scriptsize\ttfamily social\_mppi\_critics}};
+  \node[outbox, minimum width=3.15cm, below=0.45cm of ctrl] (hri) {\textbf{ROS4HRI (REP-155)}\\{\scriptsize\ttfamily /humans/persons/tracked}\\{\scriptsize\ttfamily /humans/groups/tracked}\\{\scriptsize TF \texttt{odom -> person\_<id>}}};
+
+  % ================= BACKGROUND GROUP BOXES =================
+  \begin{scope}[on background layer]
+    \node[nodegroup, draw=cBlue!60, fill=cBlue!4, fit=(scan)(odom)(map)(rgb)(rgbd), label={[font=\scriptsize\bfseries, text=cBlue]above:Onboard Sensors (\texttt{slinky\_pro})}] (g_sens) {};
+    \node[nodegroup, draw=cTeal!70, fill=cTeal!5, fit=(deskew)(iepf)(taubin), label={[font=\scriptsize\bfseries, text=cTeal]above:1. \texttt{lidar\_leg\_detector\_node}}] (g_n1) {};
+    \node[nodegroup, draw=cOrange!70, fill=cOrange!5, fit=(ort)(bearing), label={[font=\scriptsize\bfseries, text=cOrange]above:2. \texttt{body\_detector\_2d\_node}}] (g_n2) {};
+    \node[nodegroup, draw=cPurple!70, fill=cPurple!5, fit=(lock)(bassoc)(mht)(fsm)(grp), label={[font=\scriptsize\bfseries, text=cPurple]above:3. \texttt{pedestrian\_tracker\_node} (in \texttt{odom})}] (g_n3) {};
+    \node[nodegroup, draw=cTeal!60, fill=cTeal!4, fit=(prox)(ctrl)(hri), label={[font=\scriptsize\bfseries, text=cTeal]above:Navigation \& HRI Consumers}] (g_out) {};
+  \end{scope}
+
+  % ================= INTERNAL FLOWS =================
+  \draw[flow] (deskew) -- (iepf);
+  \draw[flow] (iepf) -- (taubin);
+  \draw[flow] (ort) -- (bearing);
+  \draw[flow] (lock) -- (bassoc);
+  \draw[flow] (bassoc) -- (mht);
+  \draw[flow] (mht) -- (fsm);
+  \draw[flow] (fsm) -- (grp);
+
+  % ================= INTER-NODE FLOWS =================
+  \draw[flow] (scan.east) -- (deskew.west);
+  \draw[flow] (odom.east) -- ++(0.65,0) |- (taubin.west);
+  \draw[flow] (map.east) -- ++(0.95,0) |- (iepf.west);
+  \draw[flow] (rgb.east) -- ++(0.65,0) |- (ort.west);
+
+  % Node 1 -> Node 3 (clean pill label in wide inter-column channel)
+  \draw[flow] (taubin.east) -- ++(0.75,0) |- (mht.west);
+  \node[font=\tiny, text=cSlate, fill=white, inner sep=1.5pt, rounded corners=1pt]
+    at ($(taubin.east)+(0.88,-0.15)$) {\texttt{lidar\_detections}};
+
+  % Node 2 -> Node 3
+  \draw[flow, draw=cOrange] (bearing.east) -- ++(0.95,0) |- (bassoc.west);
+  \node[font=\tiny, text=cOrange, fill=white, inner sep=1.5pt, rounded corners=1pt, rotate=90]
+    at ($(bearing.east)+(0.95, 2.35)$) {REP-155 Cones};
+
+  % Deskewed scan routed cleanly ABOVE all group titles
+  \draw[dashedflow] (g_sens.north) ++(0, 0.42) -- ++(0, 0.35) -|
+    node[pos=0.25, above, font=\tiny, text=cDarkGray] {Deskewed scan (Lock, Cone Discovery, Polar Raycast)}
+    ($(g_n3.north)+(0, 0.42)$) -- (g_n3.north);
+  \draw[dashedflow, -] (scan.north) -- ($(g_sens.north)+(0, 0.42)$);
+
+  % RGB-D / External HRI routed cleanly BELOW g_n2
+  \draw[dashedflow] (rgbd.south) -- ++(0, -0.65) -|
+    node[pos=0.25, below, font=\tiny, text=cDarkGray] {Depth 2D validation \& external \texttt{libhri} faces/persons}
+    ($(g_n3.south)+(-1.4, -0.0)$) -- ($(grp.south)+(-1.4, 0)$);
+
+  % Node 3 -> Outputs
+  \draw[flow, draw=cTeal] (grp.east) -- ++(0.65,0) |- (prox.west);
+  \draw[flow, draw=cTeal] (grp.east) -- ++(0.65,0) |- (ctrl.west);
+  \draw[flow, draw=cTeal] (grp.east) -- ++(0.65,0) |- (hri.west);
+  \node[font=\tiny, text=cTeal, fill=white, inner sep=1.5pt, rounded corners=1pt]
+    at ($(grp.east)+(0.65, 1.35)$) {\texttt{/people}};
+
+\end{tikzpicture}
+\end{document}

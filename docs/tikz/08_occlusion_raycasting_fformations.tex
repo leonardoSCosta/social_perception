@@ -1,0 +1,89 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{common_style.tex}
+
+\begin{document}
+\begin{tikzpicture}
+
+  % ================= PANEL (a): O(1) POLAR OCCLUSION RAYCASTING & WALL PRUNING =================
+  \node[paneltitle] at (0, 6.25) {(a) $O(1)$ Polar Occlusion (\texttt{[OCC]}) \& Wall Pruning};
+
+  \begin{scope}[shift={(0.25, 0.4)}]
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (6.85,5.50);
+
+    \coordinate (L) at (0.75, 1.15);
+    \draw[cBlue, line width=1.0pt, fill=cBlue!15] ($(L)+(-0.25,-0.18)$) rectangle ($(L)+(0.25,0.18)$);
+    \node[font=\tiny\bfseries, text=cBlue, above=0.22cm] at (L) {LiDAR};
+
+    \coordinate (Pillar) at (2.75, 3.25);
+    \coordinate (OccPed) at (4.45, 4.90);
+    \draw[cOrange, line width=1.0pt] (L) -- (Pillar);
+    \draw[cOrange, line width=0.9pt, densely dashed] (Pillar) -- (OccPed);
+
+    \fill[cSlate!75, draw=cSlate] ($(Pillar)+(-0.25,-0.25)$) rectangle ($(Pillar)+(0.25,0.25)$);
+    \node[font=\tiny\bfseries, text=cSlate, above left=0.22cm] at (Pillar) {Occluder ($r_{\text{scan}}$)};
+
+    \draw[cAmber, line width=1.1pt, fill=cAmber!25] (OccPed) circle (0.32);
+    \draw[->, cAmber, line width=1.0pt] (OccPed) -- ++(20:0.75) node[right, font=\tiny\bfseries, text=cAmber] {$\gamma\mathbf{v}$};
+    \node[font=\tiny\bfseries, text=cAmber, left=0.34cm] at (OccPed) {\texttt{p0001 [OCC]}};
+
+    \node[font=\tiny, text=cOrange, fill=white, inner sep=1.5pt, rounded corners=1pt]
+      at (4.05, 3.72) {$r_{\text{scan}} < r_{\text{track}} - m_{\text{occ}}$};
+
+    \coordinate (MissPed) at (4.30, 2.30);
+    \coordinate (BackWall) at (6.05, 2.85);
+    \draw[cTeal, line width=0.9pt] (L) -- (BackWall);
+    \draw[cSlate, line width=2.2pt] (6.05, 1.25) -- (6.05, 3.85);
+    \node[font=\tiny, text=cSlate, rotate=90, below=0.06cm] at (6.25, 2.65) {Static \texttt{/map} wall};
+
+    \draw[cDarkGray, densely dotted, line width=1.0pt] (MissPed) circle (0.26);
+    \node[font=\tiny, text=cDarkGray, above=0.28cm, align=center] at (MissPed) {Clear LOS ($r_{\text{scan}} > r_{\text{track}}$)\\$\implies$ delete ($0.8\,\text{s}$)};
+
+    \coordinate (WallGhost) at (5.92, 1.50);
+    \draw[cOrange, line width=1.1pt] ($(WallGhost)+(-0.11,-0.11)$) -- ($(WallGhost)+(0.11,0.11)$);
+    \draw[cOrange, line width=1.1pt] ($(WallGhost)+(-0.11,0.11)$) -- ($(WallGhost)+(0.11,-0.11)$);
+    \node[font=\tiny\bfseries, text=cOrange, left=0.14cm] at (WallGhost) {Wall prune};
+
+    \node[eqbox, anchor=south west] at (0.05, 0.02) {%
+      Index lookup $O(1)$: $i = \lfloor(\alpha_{\text{track}} - \alpha_{\min})/\Delta\alpha\rfloor$\\
+      Retain \texttt{[OCC]} up to $3.0\,\text{s}$ if mature ($\ge 8$ hits)};
+  \end{scope}
+
+  % ================= PANEL (b): KENDON F-FORMATIONS (O-SPACE & P-SPACE) =================
+  \node[paneltitle] at (7.55, 6.25) {(b) Kendon F-Formations (\textit{O-Space} \& \textit{p-Space})};
+
+  \begin{scope}[shift={(7.80, 0.4)}]
+    % Generous gray container so the bottom c_O-Space equation box stays 100% inside!
+    \draw[cMidGray, rounded corners=3pt, fill=cLightGray!35] (-0.25,-0.25) rectangle (7.80,5.50);
+
+    \coordinate (O) at (3.75, 3.45);
+
+    \draw[cBlue, line width=1.0pt, densely dashed, fill=cBlue!8] (O) circle (1.62);
+    \node[font=\scriptsize\bfseries, text=cBlue, anchor=west] at (5.00, 4.82) {\textit{p-Space} ($R_p$)};
+
+    \draw[cPurple, line width=1.2pt, fill=cPurple!22] (O) circle (0.76);
+    \fill[cPurple] (O) circle (2.0pt);
+    \node[font=\scriptsize\bfseries, text=cPurple] at (3.75, 3.74) {\textit{O-Space}};
+    \node[font=\tiny, text=cPurple] at (3.75, 3.16) {$\mathbf{c}_O$ ($R_O$)};
+
+    \coordinate (P1) at ($(O)+(150:1.34)$);
+    \coordinate (P2) at ($(O)+(30:1.34)$);
+    \coordinate (P3) at ($(O)+(270:1.34)$);
+
+    \foreach \P/\ang in {P1/-30, P2/-150, P3/90} {
+      \fill[cTeal!25, draw=cTeal, line width=1.0pt] (\P) circle (0.26);
+      \fill[cTeal] (\P) circle (1.8pt);
+      \draw[->, cTeal, line width=1.0pt] (\P) -- ++(\ang:0.78);
+    }
+    \node[font=\tiny\bfseries, text=cSlate, above left=0.22cm] at (P1) {$\mathbf{p}_1$ ($\psi_1$)};
+    \node[font=\tiny\bfseries, text=cSlate, above right=0.22cm] at (P2) {$\mathbf{p}_2$ ($\psi_2$)};
+    \node[font=\tiny\bfseries, text=cSlate, right=0.28cm] at (P3) {$\mathbf{p}_3$ ($\psi_3$)};
+
+    \node[font=\tiny, text=cTeal, fill=white, inner sep=1pt] at ($(P1)+(-30:0.42)+(0.24,0.18)$) {$d_{\text{stride}}$};
+
+    \node[eqbox, anchor=south west] at (0.05, 0.02) {%
+      $\mathbf{c}_{\text{O-Space}} = \dfrac{1}{|G|}\displaystyle\sum_{k\in G}\left(\mathbf{p}_k + d_{\text{stride}}\begin{bmatrix}\cos\psi_k\\ \sin\psi_k\end{bmatrix}\right)$\\
+      Criteria: $\|\mathbf{v}_i{-}\mathbf{v}_j\| \le 0.45\,\text{m/s}$, $d_{ij} \le 1.8\,\text{m}$, convergent $\psi_k$};
+  \end{scope}
+
+\end{tikzpicture}
+\end{document}
