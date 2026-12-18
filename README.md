@@ -321,7 +321,9 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `/humans/bodies/<id>/roi` | `hri_msgs/msg/NormalizedRegionOfInterest2D` | `body_detector_2d` | *Bounding box* normalizada $[0, 1]$ de cada corpo detectado. |
 | `/social_perception/body_detections_image` | `sensor_msgs/msg/Image` | `body_detector_2d` | Imagem de depuração com caixas, confiança, alcance nominal $r$ e modo `[PINHOLE-H]`/`[GROUND]`. |
 | `/social_perception/body_markers` | `visualization_msgs/msg/MarkerArray` | `body_detector_2d` | **Cones angulares** (`body_bearing_cones`), raios ópticos e cilindros nominais em `odom`. |
-| `/people` | `people_msgs/msg/People` | `pedestrian_tracker` | Saída principal com posição, velocidade, confiabilidade e metadados sociais/grupos. |
+| `/people` | `people_msgs/msg/People` | `pedestrian_tracker` | Saída principal com posição, velocidade, confiabilidade, tag `detected` (`"true"` enquanto ativa/`[OCC]`; `"false"` por `3.0 s` após descarte) e metadados sociais/grupos. |
+| `/social_perception/trajectories` | `people_msgs/msg/PositionMeasurementArray` | `pedestrian_tracker` | Histórico cronológico de poses dos últimos `trajectory_history_sec` (padrão `60 s`) por pedestre (identificados por `name = "p0001"`, ...), com covariância e confiabilidade. |
+| `/social_perception/trajectory_markers` | `visualization_msgs/msg/MarkerArray` | `pedestrian_tracker` | Marcadores `LINE_STRIP` coloridos por ID exibindo o histórico de trajetória de cada pedestre no RViz. |
 | `/humans/persons/tracked` | `hri_msgs/msg/IdsList` | `pedestrian_tracker` | IDs REP-155 de pessoas rastreadas (`p0001`, ...) + sub-tópicos `anonymous`, `location_confidence`, `body_id`. |
 | `/humans/candidate_matches` | `hri_msgs/msg/IdsMatch` | `pedestrian_tracker` | Associações probabilísticas `person <-> body/face` para `hri_person_manager`. |
 | `/humans/groups/tracked` & `/social_perception/groups` | `hri_msgs/msg/IdsList` & `Group` | `pedestrian_tracker` | Grupos conversacionais ativos e seus membros. |
@@ -457,6 +459,11 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `vision_soft_timeout_sec` | `double` | `1.00` | `[0.20, 5.0]` s | Tempo máximo que uma pista **Soft** sobrevive sem o cone RGB ativo (descarta objetos estáticos). |
 | `vision_hard_min_displacement_m` | `double` | `0.15` | `[0.02, 1.50]` m | Deslocamento líquido mínimo em `odom` (descontando ego-motion) para promover **Soft → Hard** e ativar o `PointClusterLocker`. |
 | `vision_hard_min_speed_m_s` | `double` | `0.12` | `[0.02, 1.00]` m/s | Velocidade mínima em `odom` para promover **Soft → Hard**. |
+| `trajectories_topic` | `string` | `"/social_perception/trajectories"` | *read-only* | Tópico `PositionMeasurementArray` com o histórico cronológico de trajetórias. |
+| `trajectory_history_sec` | `double` | `60.0` | `[1.0, 600.0]` s | Janela deslizante do histórico de poses mantido por pedestre. |
+| `trajectory_sample_period_sec` | `double` | `0.20` | `[0.02, 5.0]` s | Intervalo mínimo entre amostras consecutivas salvas no histórico. |
+| `lost_grace_period_sec` | `double` | `3.0` | `[0.0, 30.0]` s | Tempo publicando `detected="false"` em `/people` (e mantendo a trajetória) após o descarte definitivo de um pedestre. |
+| `publish_trajectory_markers` | `bool` | `true` | — | Publica linhas de trajetória `LINE_STRIP` em `/social_perception/trajectory_markers` no RViz. |
 
 ---
 

@@ -39,6 +39,7 @@
 #include "social_perception/occlusion_model.hpp"
 #include "social_perception/param_utils.hpp"
 #include "social_perception/point_cluster_locker.hpp"
+#include "social_perception/trajectory_manager.hpp"
 #include "social_perception/yolo_body_detector.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
@@ -87,6 +88,10 @@ public:
     people_topic_ = declareStringParam(
       this, "people_topic", "/people",
       "Topico de saida people_msgs/People consumido pela ProxemicLayer e controladores sociais.",
+      "", true);
+    trajectories_topic_ = declareStringParam(
+      this, "trajectories_topic", "/social_perception/trajectories",
+      "Topico people_msgs/PositionMeasurementArray com o historico cronologico de poses de cada pedestre.",
       "", true);
     publish_rate_hz_ = std::max(
       1.0,
@@ -299,6 +304,24 @@ public:
       "Publica pontos capturados, anel da zona pessoal e contagem [pts] em /social_perception/lock_markers.");
     point_locker_.setConfig(lcfg);
 
+    TrajectoryManagerConfig traj_cfg;
+    traj_cfg.history_duration_sec = declareDoubleParam(
+      this, "trajectory_history_sec", 60.0,
+      "Janela deslizante (s) do historico de trajetorias armazenado por pedestre em /social_perception/trajectories.",
+      1.0, 600.0);
+    traj_cfg.sample_period_sec = declareDoubleParam(
+      this, "trajectory_sample_period_sec", 0.20,
+      "Periodo minimo (s) entre amostras consecutivas gravadas no historico de trajetorias.",
+      0.02, 5.0);
+    traj_cfg.lost_grace_period_sec = declareDoubleParam(
+      this, "lost_grace_period_sec", 3.0,
+      "Tempo (s) publicando tag detected='false' em /people apos um pedestre ser descartado pelo tracker.",
+      0.0, 30.0);
+    publish_trajectory_markers_ = declareBoolParam(
+      this, "publish_trajectory_markers", true,
+      "Publica marcadores LINE_STRIP com o historico de trajetorias em /social_perception/trajectory_markers.");
+    trajectory_mgr_.setConfig(traj_cfg);
+
     param_cb_handle_ = this->add_on_set_parameters_callback(
       std::bind(&PedestrianTrackerNode::onParametersChanged, this, std::placeholders::_1));
 
@@ -307,6 +330,8 @@ public:
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
     people_pub_ = this->create_publisher<people_msgs::msg::People>(people_topic_, 10);
+    trajectories_pub_ = this->create_publisher<people_msgs::msg::PositionMeasurementArray>(
+      trajectories_topic_, 5);
     matches_pub_ = this->create_publisher<hri_msgs::msg::IdsMatch>("/humans/candidate_matches", 10);
     persons_tracked_pub_ = this->create_publisher<hri_msgs::msg::IdsList>(
       "/humans/persons/tracked", 10);
@@ -318,6 +343,8 @@ public:
       "/social_perception/markers", 10);
     lock_marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
       "/social_perception/lock_markers", 10);
+    trajectory_marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
+      "/social_perception/trajectory_markers", 5);
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
@@ -417,6 +444,7 @@ private:
     MhtTrackerConfig tcfg = tracker_.getConfig();
     OcclusionConfig ocfg = occlusion_model_.getConfig();
     PointClusterLockConfig lcfg = point_locker_.getConfig();
+    TrajectoryManagerConfig traj_cfg = trajectory_mgr_.getConfig();
 
     for (const auto & p : params) {
       const auto & name = p.get_name();
@@ -511,12 +539,21 @@ private:
         lcfg.lock_pos_std_m = p.as_double();
       } else if (name == "publish_lock_debug_markers") {
         publish_lock_debug_markers_ = p.as_bool();
+      } else if (name == "trajectory_history_sec") {
+        traj_cfg.history_duration_sec = p.as_double();
+      } else if (name == "trajectory_sample_period_sec") {
+        traj_cfg.sample_period_sec = p.as_double();
+      } else if (name == "lost_grace_period_sec") {
+        traj_cfg.lost_grace_period_sec = p.as_double();
+      } else if (name == "publish_trajectory_markers") {
+        publish_trajectory_markers_ = p.as_bool();
       }
     }
 
     tracker_.setConfig(tcfg);
     occlusion_model_.setConfig(ocfg);
     point_locker_.setConfig(lcfg);
+    trajectory_mgr_.setConfig(traj_cfg);
     return res;
   }
 
@@ -1129,12 +1166,19 @@ private:
 
     std::vector<TrackedPedestrian> tracks;
     size_t num_hypotheses = 1;
+    std::map<std::string, LostPedestrianRecord> lost_tracks_snapshot;
+    std::map<std::string, std::deque<TrajectorySample>> histories_snapshot;
+    bool pub_traj_markers = true;
     {
       std::lock_guard<std::mutex> lock(tracker_mutex_);
       tracker_.predict(now_sec);
       tracker_.pruneStaticWallCollisions(static_views);
       tracks = tracker_.getActiveTracks();
       num_hypotheses = tracker_.numHypotheses();
+      trajectory_mgr_.update(now_sec, tracks);
+      lost_tracks_snapshot = trajectory_mgr_.getLostTracks();
+      histories_snapshot = trajectory_mgr_.getHistories();
+      pub_traj_markers = publish_trajectory_markers_;
     }
 
     std::vector<DetectedSocialGroup> groups;
@@ -1181,6 +1225,7 @@ private:
         p.tagnames.push_back(k);
         p.tags.push_back(v);
       };
+      addTag("detected", "true");
       addTag("yaw", std::to_string(trk.yaw));
       addTag("has_orientation", trk.has_valid_orientation ? "1" : "0");
       addTag("is_stationary", trk.is_stationary ? "1" : "0");
@@ -1239,7 +1284,33 @@ private:
       }
     }
 
+    // Append recently lost pedestrians with detected="false" for lost_grace_period_sec (default 3s)
+    for (const auto & [lost_name, rec] : lost_tracks_snapshot) {
+      people_msgs::msg::Person p;
+      p.name = lost_name;
+      p.position.x = rec.last_state.position.x();
+      p.position.y = rec.last_state.position.y();
+      p.position.z = 0.0;
+      p.velocity.x = 0.0;
+      p.velocity.y = 0.0;
+      p.velocity.z = 0.0;
+      p.reliability = 0.0;
+
+      auto addTag = [&p](const std::string & k, const std::string & v) {
+        p.tagnames.push_back(k);
+        p.tags.push_back(v);
+      };
+      addTag("detected", "false");
+      addTag("yaw", std::to_string(rec.last_state.yaw));
+      addTag("has_orientation", rec.last_state.has_valid_orientation ? "1" : "0");
+      addTag("is_stationary", "1");
+      addTag("dominant_side", default_dominant_side_);
+      addTag("occlusion_state", "lost");
+      people_msg.people.push_back(std::move(p));
+    }
+
     people_pub_->publish(people_msg);
+    publishTrajectories(people_msg.header, histories_snapshot, lost_tracks_snapshot, pub_traj_markers);
 
     if (publish_hri_persons_) {
       persons_tracked_pub_->publish(hri_persons_ids);
@@ -1554,6 +1625,108 @@ private:
     diag_pub_->publish(arr);
   }
 
+  void publishTrajectories(
+    const std_msgs::msg::Header & header,
+    const std::map<std::string, std::deque<TrajectorySample>> & histories,
+    const std::map<std::string, LostPedestrianRecord> & lost_tracks,
+    bool publish_markers)
+  {
+    people_msgs::msg::PositionMeasurementArray traj_msg;
+    traj_msg.header = header;
+
+    size_t total_samples = 0;
+    for (const auto & [name, samples] : histories) {
+      total_samples += samples.size();
+    }
+    traj_msg.people.reserve(total_samples);
+
+    visualization_msgs::msg::MarkerArray ma;
+    if (publish_markers) {
+      visualization_msgs::msg::Marker clear;
+      clear.header = header;
+      clear.action = visualization_msgs::msg::Marker::DELETEALL;
+      ma.markers.push_back(clear);
+    }
+
+    int marker_id = 0;
+    for (const auto & [name, samples] : histories) {
+      const bool is_lost = (lost_tracks.find(name) != lost_tracks.end());
+
+      for (const auto & s : samples) {
+        people_msgs::msg::PositionMeasurement pm;
+        pm.header.stamp = rclcpp::Time(
+          static_cast<int64_t>(std::llround(s.timestamp_sec * 1e9)), RCL_ROS_TIME);
+        pm.header.frame_id = header.frame_id;
+        pm.name = name;
+        pm.object_id = name;
+        pm.pos.x = s.position.x();
+        pm.pos.y = s.position.y();
+        pm.pos.z = 0.0;
+        pm.reliability = is_lost ? 0.0 : s.reliability;
+        pm.covariance[0] = s.covariance(0, 0);
+        pm.covariance[1] = s.covariance(0, 1);
+        pm.covariance[2] = 0.0;
+        pm.covariance[3] = s.covariance(1, 0);
+        pm.covariance[4] = s.covariance(1, 1);
+        pm.covariance[5] = 0.0;
+        pm.covariance[6] = 0.0;
+        pm.covariance[7] = 0.0;
+        pm.covariance[8] = 0.25;
+        pm.initialization = 0;
+        traj_msg.people.push_back(std::move(pm));
+      }
+
+      if (publish_markers && samples.size() >= 2) {
+        visualization_msgs::msg::Marker line;
+        line.header = header;
+        line.ns = "pedestrian_trajectories";
+        line.id = marker_id++;
+        line.type = visualization_msgs::msg::Marker::LINE_STRIP;
+        line.action = visualization_msgs::msg::Marker::ADD;
+        line.pose.orientation.w = 1.0;
+        line.scale.x = 0.045;
+
+        const size_t h = std::hash<std::string>{}(name);
+        if (is_lost) {
+          line.color.r = 0.65f;
+          line.color.g = 0.65f;
+          line.color.b = 0.65f;
+          line.color.a = 0.50f;
+        } else {
+          const float hue = static_cast<float>((h * 67u) % 360u) / 60.0f;
+          const float x = 1.0f - std::abs(std::fmod(hue, 2.0f) - 1.0f);
+          float r = 0.2f, g = 0.8f, b = 0.9f;
+          if (hue < 1.0f) { r = 1.0f; g = x; b = 0.1f; }
+          else if (hue < 2.0f) { r = x; g = 1.0f; b = 0.1f; }
+          else if (hue < 3.0f) { r = 0.1f; g = 1.0f; b = x; }
+          else if (hue < 4.0f) { r = 0.1f; g = x; b = 1.0f; }
+          else if (hue < 5.0f) { r = x; g = 0.1f; b = 1.0f; }
+          else { r = 1.0f; g = 0.1f; b = x; }
+          line.color.r = r;
+          line.color.g = g;
+          line.color.b = b;
+          line.color.a = 0.85f;
+        }
+        line.lifetime = rclcpp::Duration::from_seconds(0.35);
+
+        line.points.reserve(samples.size());
+        for (const auto & s : samples) {
+          geometry_msgs::msg::Point pt;
+          pt.x = s.position.x();
+          pt.y = s.position.y();
+          pt.z = 0.06;
+          line.points.push_back(pt);
+        }
+        ma.markers.push_back(std::move(line));
+      }
+    }
+
+    trajectories_pub_->publish(traj_msg);
+    if (publish_markers) {
+      trajectory_marker_pub_->publish(ma);
+    }
+  }
+
   std::string target_frame_;
   std::string lidar_detections_topic_;
   std::string scan_topic_;
@@ -1561,6 +1734,7 @@ private:
   std::string map_topic_;
   std::string keepout_topic_;
   std::string people_topic_;
+  std::string trajectories_topic_;
   double publish_rate_hz_ = 10.0;
 
   bool enable_libhri_ = true;
@@ -1578,8 +1752,10 @@ private:
   LaserOcclusionModel occlusion_model_;
   GroupDetector group_detector_;
   PointClusterLocker point_locker_;
+  PedestrianTrajectoryManager trajectory_mgr_;
   laser_geometry::LaserProjection projector_;
   bool publish_lock_debug_markers_ = true;
+  bool publish_trajectory_markers_ = true;
   double robot_linear_speed_ = 0.0;
   double robot_angular_speed_ = 0.0;
   std::vector<LaserPoint2D> latest_scan_pts_;
@@ -1613,12 +1789,14 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr rgbd_depth_sub_;
 
   rclcpp::Publisher<people_msgs::msg::People>::SharedPtr people_pub_;
+  rclcpp::Publisher<people_msgs::msg::PositionMeasurementArray>::SharedPtr trajectories_pub_;
   rclcpp::Publisher<hri_msgs::msg::IdsMatch>::SharedPtr matches_pub_;
   rclcpp::Publisher<hri_msgs::msg::IdsList>::SharedPtr persons_tracked_pub_;
   rclcpp::Publisher<hri_msgs::msg::IdsList>::SharedPtr groups_tracked_pub_;
   rclcpp::Publisher<hri_msgs::msg::Group>::SharedPtr group_detail_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr lock_marker_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr trajectory_marker_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::TimerBase::SharedPtr cycle_timer_;
 

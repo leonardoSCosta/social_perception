@@ -6,6 +6,7 @@
 
 #include "social_perception/group_detector.hpp"
 #include "social_perception/mht_tracker.hpp"
+#include "social_perception/trajectory_manager.hpp"
 
 namespace social_perception
 {
@@ -302,6 +303,55 @@ TEST(SrEkfAndMhtTest, DetectsConversationalFFormationOSpace)
   EXPECT_EQ(groups[0].member_ids.size(), 3u);
   EXPECT_NEAR(groups[0].o_space_center.x(), 2.1, 0.25);
   EXPECT_NEAR(groups[0].o_space_center.y(), 0.0, 0.15);
+}
+
+TEST(SrEkfAndMhtTest, MaintainsRollingTrajectoryHistoryAndLostGracePeriod)
+{
+  TrajectoryManagerConfig cfg;
+  cfg.history_duration_sec = 5.0;
+  cfg.sample_period_sec = 0.20;
+  cfg.lost_grace_period_sec = 3.0;
+  PedestrianTrajectoryManager mgr(cfg);
+
+  TrackedPedestrian ped;
+  ped.track_id = 1;
+  ped.name = "p0001";
+  ped.status = TrackStatus::kConfirmed;
+  ped.reliability = 0.90;
+
+  // 1) Active tracking for 6.0s at 10 Hz -> downsampled to 5 Hz and pruned to 5.0s rolling window
+  for (int k = 0; k <= 60; ++k) {
+    const double t = 0.10 * k;
+    ped.position = Eigen::Vector2d(1.0 + 0.2 * t, 0.5);
+    ped.status = (k >= 50) ? TrackStatus::kOccluded : TrackStatus::kConfirmed;
+    mgr.update(t, {ped});
+  }
+
+  // While Occluded, person is NOT lost yet (detected="true")
+  EXPECT_TRUE(mgr.getLostTracks().empty());
+  const auto & h1 = mgr.getHistories();
+  ASSERT_EQ(h1.count("p0001"), 1u);
+  const auto & samples = h1.at("p0001");
+  EXPECT_GE(samples.size(), 24u);
+  EXPECT_LE(samples.size(), 27u);  // ~5.0s / 0.2s + 1
+  EXPECT_GE(samples.front().timestamp_sec, 0.99);
+  EXPECT_NEAR(samples.back().timestamp_sec, 6.0, 1e-6);
+
+  // 2) Tracker discards track at t = 6.1s -> enters lost grace period (detected="false") for 3.0s
+  mgr.update(6.1, {});
+  ASSERT_EQ(mgr.getLostTracks().size(), 1u);
+  EXPECT_TRUE(mgr.isLost("p0001"));
+  EXPECT_EQ(mgr.getHistories().count("p0001"), 1u);  // History kept during 3s grace window
+
+  // Still published with detected="false" at t = 8.9s (2.8s after discard)
+  mgr.update(8.9, {});
+  EXPECT_TRUE(mgr.isLost("p0001"));
+  EXPECT_EQ(mgr.getHistories().count("p0001"), 1u);
+
+  // 3) Past 3.0s grace period (t = 9.2s) -> both lost record and trajectory history removed
+  mgr.update(9.2, {});
+  EXPECT_TRUE(mgr.getLostTracks().empty());
+  EXPECT_TRUE(mgr.getHistories().empty());
 }
 
 }  // namespace

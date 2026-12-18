@@ -152,3 +152,10 @@ pedestrian_tracker_node:
     lock_invalid_scans_to_discard: 20
     lock_pos_std: 0.07
     publish_lock_debug_markers: true
+
+    # Trajectory History & Lost-Track Grace Period (detected="false" for 3s)
+    trajectories_topic: "/social_perception/trajectories"
+    trajectory_history_sec: 60.0
+    trajectory_sample_period_sec: 0.20
+    lost_grace_period_sec: 3.0
+    publish_trajectory_markers: true
