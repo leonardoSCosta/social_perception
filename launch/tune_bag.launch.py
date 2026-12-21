@@ -30,6 +30,7 @@ def _setup_stage_actions(context, *args, **kwargs):
     lidar_override = LaunchConfiguration('enable_lidar_detector').perform(context).strip()
     body_override = LaunchConfiguration('enable_body_detector').perform(context).strip()
     costmap_override = LaunchConfiguration('enable_proxemic_costmap').perform(context).strip()
+    map_name_str = LaunchConfiguration('map_name').perform(context).strip()
 
     if stage == 'lidar':
         enable_lidar, enable_body, enable_tracker, enable_costmap = True, False, False, False
@@ -59,6 +60,8 @@ def _setup_stage_actions(context, *args, **kwargs):
                 'enable_lidar_detector': 'true' if enable_lidar else 'false',
                 'enable_body_detector': 'true' if enable_body else 'false',
                 'enable_tracker': 'true' if enable_tracker else 'false',
+                'enable_semantic_map': 'true' if enable_tracker else 'false',
+                'map_name': map_name_str,
             }.items(),
         )
     ]
@@ -154,5 +157,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_proxemic_costmap', default_value='',
             description='Optional override for standalone ProxemicLayer costmap (true/false)'),
+        DeclareLaunchArgument(
+            'map_name', default_value='',
+            description='Optional map name for loading semantics.yaml in semantic_map_node'),
         OpaqueFunction(function=_setup_stage_actions),
     ])

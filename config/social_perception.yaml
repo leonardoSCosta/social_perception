@@ -159,3 +159,45 @@ pedestrian_tracker_node:
     trajectory_sample_period_sec: 0.20
     lost_grace_period_sec: 3.0
     publish_trajectory_markers: true
+
+semantic_map_node:
+  ros__parameters:
+    map_frame: "map"
+    base_frame: "base_footprint"
+    people_topic: "/people"
+    odom_topic: "/odometry/filtered"
+    predicates_topic: "/social_interfaces/sim/predicates"
+    semantic_context_topic: "/social_perception/semantic_context"
+    publish_rate_hz: 10.0
+
+    # Resolucao automatica em config/semantics/<map_name>/semantics.yaml (ou caminho explicito)
+    map_name: ""
+    semantics_file: ""
+
+    # Debug visual no RViz (render_icons=false usa retangulos leves; true gera wrappers .dae para os .png)
+    publish_debug_markers: true
+    render_icons: false
+    dae_cache_dir: ""
+
+    # Diagnostico de decisoes (hibrido: imediato a cada mudanca + heartbeat periodico; usa apenas OK/WARN)
+    publish_diagnostics: true
+    diagnostics_topic: "/diagnostics"
+    diagnostics_heartbeat_hz: 1.0
+
+    # Blind Corner (distancia + heading + oclusao de um dos bracos do 'L')
+    blind_corner_approach_half_angle_rad: 1.2217
+    blind_corner_min_speed_for_vel_heading_mps: 0.05
+    blind_corner_hysteresis_scale: 1.15
+    blind_corner_wall_clearance_m: 0.15
+    portal_approach_half_angle_rad: 1.3090
+
+    # Affordances / Activity Spaces (true = exige baixa velocidade ou dwell_time; false = puramente espacial)
+    affordance_require_dwell_or_low_speed: true
+    affordance_max_active_speed_mps: 0.35
+    affordance_min_dwell_sec: 0.50
+    affordance_polygon_margin_m: 0.10
+
+    # Deteccao de mudanca de corredor/zona (cruzamento direto ou perda/oclusao perto de fronteira/portal/esquina)
+    zone_transition_boundary_gate_m: 2.00
+    zone_transition_min_speed_mps: 0.15
+    zone_transition_hold_sec: 3.00

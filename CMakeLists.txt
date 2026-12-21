@@ -30,6 +30,8 @@ find_package(cv_bridge REQUIRED)
 find_package(hri REQUIRED)
 find_package(hri_msgs REQUIRED)
 find_package(people_msgs REQUIRED)
+find_package(social_signs_msgs REQUIRED)
+find_package(yaml-cpp REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn)
 
@@ -75,6 +77,7 @@ set(SOCIAL_PERCEPTION_ROS_DEPS
   hri
   hri_msgs
   people_msgs
+  social_signs_msgs
 )
 
 # Pure C++17 algorithmic library (deterministic & unit-testable without live camera/ROS graph)
@@ -85,6 +88,7 @@ add_library(social_perception_core SHARED
   src/point_cluster_locker.cpp
   src/mht_tracker.cpp
   src/group_detector.cpp
+  src/semantic_map.cpp
 )
 target_include_directories(social_perception_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -100,6 +104,7 @@ target_link_libraries(social_perception_core
   PUBLIC
     Eigen3::Eigen
     ${OpenCV_LIBS}
+    yaml-cpp
   PRIVATE
     onnxruntime::onnxruntime
 )
@@ -132,6 +137,13 @@ add_executable(pedestrian_tracker_node
 target_link_libraries(pedestrian_tracker_node social_perception_core)
 ament_target_dependencies(pedestrian_tracker_node ${SOCIAL_PERCEPTION_ROS_DEPS})
 
+# Node 4: Static Semantic Map Parser & Social Context Publisher
+add_executable(semantic_map_node
+  src/semantic_map_node.cpp
+)
+target_link_libraries(semantic_map_node social_perception_core)
+ament_target_dependencies(semantic_map_node ${SOCIAL_PERCEPTION_ROS_DEPS})
+
 install(TARGETS
   social_perception_core
   ARCHIVE DESTINATION lib
@@ -143,6 +155,7 @@ install(TARGETS
   lidar_leg_detector_node
   body_detector_2d_node
   pedestrian_tracker_node
+  semantic_map_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -155,13 +168,15 @@ install(DIRECTORY "${ORT_ROOT}/lib/"
   FILES_MATCHING PATTERN "libonnxruntime*.so*"
 )
 
-install(DIRECTORY config launch models
+install(DIRECTORY config launch models assets web_annotator
   DESTINATION share/${PROJECT_NAME}
 )
 
 install(PROGRAMS
   scripts/export_models.py
   scripts/tune_bag_runner.py
+  scripts/semantic_map_annotator.py
+  scripts/generate_default_icons.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -190,6 +205,11 @@ if(BUILD_TESTING)
     test/test_point_cluster_lock.cpp
   )
   target_link_libraries(test_point_cluster_lock social_perception_core)
+
+  ament_add_gtest(test_semantic_map
+    test/test_semantic_map.cpp
+  )
+  target_link_libraries(test_semantic_map social_perception_core)
 endif()
 
 ament_export_include_directories(include)

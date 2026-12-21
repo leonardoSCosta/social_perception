@@ -1,0 +1,506 @@
+schema_version: 1
+frame_id: map
+map_reference:
+  map_name: residentes_1_andar_completo_26_11_26
+  map_yaml: map.yaml
+  image: map.pgm
+  resolution: 0.05
+  origin:
+  - -27.15
+  - -16.15
+  - 0.0
+  width: 1458
+  height: 524
+zones:
+- id: zone_01
+  label: zone_socialdroids
+  zone_type: room
+  corridor_width_m: 5.0
+  polygon:
+  - - -5.6317
+    - 9.3857
+  - - 0.3826
+    - 9.3857
+  - - 0.473
+    - -1.4058
+  - - -5.6156
+    - -1.4463
+  has_flow_arrow: true
+  flow_start:
+  - -4.6337
+  - 0.4897
+  flow_end:
+  - -4.6607
+  - -2.1468
+- id: zone_02
+  label: zone_corredor_principal
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -10.5526
+    - -1.4787
+  - - -10.6293
+    - -4.0001
+  - - 33.8075
+    - -4.1983
+  - - 33.7008
+    - -1.3164
+  has_flow_arrow: true
+  flow_start:
+  - 30.4749
+  - -2.6849
+  flow_end:
+  - 35.1291
+  - -2.658
+- id: zone_03
+  label: zone_corredor_fundo
+  zone_type: corridor_wide
+  corridor_width_m: 5.0
+  polygon:
+  - - 33.792
+    - -4.3457
+  - - 33.5136
+    - 7.1945
+  - - 39.856
+    - 7.2563
+  - - 39.6085
+    - -4.2219
+  has_flow_arrow: true
+  flow_start:
+  - 35.9631
+  - -2.8732
+  flow_end:
+  - 31.8738
+  - -2.9001
+- id: zone_04
+  label: zone_hall_elevador
+  zone_type: hall
+  corridor_width_m: 2.0
+  polygon:
+  - - -10.6332
+    - -3.9762
+  - - -26.5329
+    - -4.1377
+  - - -26.7481
+    - -1.1514
+  - - -11.79
+    - -1.2321
+  - - -11.8438
+    - -2.2275
+  - - -10.583
+    - -2.207
+  has_flow_arrow: false
+- id: zone_05
+  label: zone_05
+  zone_type: elevator_hall
+  corridor_width_m: 1.2
+  polygon:
+  - - -20.1873
+    - -5.8349
+  - - -20.2255
+    - -4.076
+  - - -18.4054
+    - -4.076
+  - - -18.3824
+    - -5.8196
+  has_flow_arrow: false
+- id: zone_06
+  label: zone_ifeec
+  zone_type: room
+  corridor_width_m: 5.0
+  polygon:
+  - - 11.0759
+    - 9.3649
+  - - 11.0291
+    - -1.3963
+  - - 21.6032
+    - -1.3261
+  - - 21.6032
+    - 9.2714
+  has_flow_arrow: true
+  flow_start:
+  - 11.7309
+  - -1.8642
+  flow_end:
+  - 11.7543
+  - -0.25
+- id: zone_07
+  label: zone_cafe
+  zone_type: open
+  corridor_width_m: 2.0
+  polygon:
+  - - 3.4993
+    - -4.0384
+  - - 3.4993
+    - -9.7937
+  - - 9.5769
+    - -9.8098
+  - - 9.4963
+    - -4.0384
+  has_flow_arrow: false
+portals:
+- id: portal_01
+  label: Porta_Socialdroids
+  portal_type: free
+  p1:
+  - -5.1345
+  - -1.3103
+  p2:
+  - -4.0778
+  - -1.3288
+  trigger_radius_m: 0.5
+  connects_zones: []
+- id: portal_02
+  label: Porta_Elevador_P1
+  portal_type: restricted
+  p1:
+  - -19.9747
+  - -4.0259
+  p2:
+  - -18.5477
+  - -4.0025
+  trigger_radius_m: 1.0
+  connects_zones: []
+- id: portal_03
+  label: Porta_banheiro
+  portal_type: restricted
+  p1:
+  - 32.0969
+  - -4.3255
+  p2:
+  - 33.7153
+  - -4.3255
+  trigger_radius_m: 1.5
+  connects_zones: []
+- id: portal_04
+  label: Descida_Escada
+  portal_type: restricted
+  p1:
+  - -10.6483
+  - -4.0267
+  p2:
+  - -8.5355
+  - -4.0653
+  trigger_radius_m: 1.0
+  connects_zones: []
+blind_corners:
+- id: bc_01
+  label: Blind Corner
+  vertex:
+  - -5.3281
+  - -2.3999
+  arm1_end:
+  - -5.3164
+  - -1.1321
+  arm2_end:
+  - -6.1073
+  - -2.4115
+  alert_radius_m: 2.5
+- id: bc_02
+  label: Blind Corner
+  vertex:
+  - 11.3313
+  - -1.5053
+  arm1_end:
+  - 10.7231
+  - -1.5053
+  arm2_end:
+  - 11.3313
+  - -0.8502
+  alert_radius_m: 2.5
+- id: bc_03
+  label: Blind Corner
+  vertex:
+  - 33.6492
+  - -1.4819
+  arm1_end:
+  - 32.4561
+  - -1.5053
+  arm2_end:
+  - 33.6492
+  - -0.3356
+  alert_radius_m: 2.5
+- id: bc_04
+  label: Blind Corner
+  vertex:
+  - 11.7758
+  - -4.0318
+  arm1_end:
+  - 10.957
+  - -4.0786
+  arm2_end:
+  - 11.7056
+  - -4.9442
+  alert_radius_m: 2.5
+- id: bc_05
+  label: Blind Corner
+  vertex:
+  - 13.2262
+  - -3.5405
+  arm1_end:
+  - 13.2496
+  - -4.7102
+  arm2_end:
+  - 14.279
+  - -3.5172
+  alert_radius_m: 2.5
+- id: bc_06
+  label: Blind Corner
+  vertex:
+  - 12.1969
+  - -2.2305
+  arm1_end:
+  - 12.7583
+  - -2.2539
+  arm2_end:
+  - 12.1735
+  - -1.5988
+  alert_radius_m: 2.5
+- id: bc_07
+  label: Blind Corner
+  vertex:
+  - 32.0835
+  - -3.6165
+  arm1_end:
+  - 31.4147
+  - -3.6032
+  arm2_end:
+  - 32.0701
+  - -4.1382
+  alert_radius_m: 2.5
+interactive_elements:
+- id: elem_01
+  label: facial_socialdroids
+  position:
+  - -5.1712
+  - -1.8347
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.4
+- id: elem_02
+  label: Elem U
+  position:
+  - 9.2867
+  - -8.1977
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.8
+affordances:
+- id: aff_01
+  label: Cadeiras
+  category: chairs
+  linked_element_id: ''
+  polygon:
+  - - -3.8354
+    - 6.603
+  - - -3.8494
+    - 5.2152
+  - - -2.4616
+    - 5.2152
+  - - -2.4616
+    - 6.6171
+- id: aff_02
+  label: Cadeiras
+  category: chairs
+  linked_element_id: ''
+  polygon:
+  - - -2.2794
+    - 6.6311
+  - - -2.2934
+    - 5.1732
+  - - -1.0042
+    - 5.1608
+  - - -0.9902
+    - 6.6187
+- id: aff_03
+  label: Cadeiras
+  category: chairs
+  linked_element_id: ''
+  polygon:
+  - - -3.8915
+    - 8.1451
+  - - -3.9055
+    - 6.7993
+  - - -2.5594
+    - 6.7853
+  - - -2.5454
+    - 8.131
+- id: aff_04
+  label: Cadeiras
+  category: chairs
+  linked_element_id: ''
+  polygon:
+  - - -2.3635
+    - 8.075
+  - - -2.3775
+    - 6.8273
+  - - -0.961
+    - 6.8114
+  - - -0.947
+    - 8.0591
+- id: aff_05
+  label: Mesa_Geral
+  category: tables
+  linked_element_id: ''
+  polygon:
+  - - -3.7255
+    - 3.6767
+  - - -1.1301
+    - 3.6582
+  - - -1.1574
+    - -0.1654
+  - - -3.7529
+    - -0.1469
+- id: aff_06
+  label: Elevador_P1
+  category: elevator
+  linked_element_id: ''
+  polygon:
+  - - -20.1873
+    - -5.8273
+  - - -18.4054
+    - -5.8196
+  - - -18.3576
+    - -7.0529
+  - - -20.1475
+    - -7.0902
+- id: aff_07
+  label: pintura
+  category: custom
+  linked_element_id: elem_02
+  polygon:
+  - - 9.4157
+    - -7.3594
+  - - 8.3195
+    - -7.3594
+  - - 8.3195
+    - -9.1972
+  - - 9.4157
+    - -9.1972
+- id: aff_08
+  label: zone_detector_facial
+  category: custom
+  linked_element_id: elem_01
+  polygon:
+  - - -5.6252
+    - -1.4591
+  - - -4.2227
+    - -1.443
+  - - -4.2092
+    - -2.6189
+  - - -5.6117
+    - -2.635
+- id: aff_09
+  label: mesas_cafe
+  category: tables
+  linked_element_id: ''
+  polygon:
+  - - 3.4954
+    - -4.9282
+  - - 4.6169
+    - -4.9422
+  - - 4.5774
+    - -8.1039
+  - - 3.4559
+    - -8.0899
+icons:
+- id: icon_01
+  label: Chair
+  icon_file: chair.png
+  position:
+  - -3.2046
+  - 5.8601
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: -4.1068
+  opacity: 1.0
+- id: icon_02
+  label: Chair
+  icon_file: chair.png
+  position:
+  - -3.2326
+  - 7.5563
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: 0.7493
+  opacity: 1.0
+- id: icon_03
+  label: Chair
+  icon_file: chair.png
+  position:
+  - -1.5785
+  - 5.9021
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: -2.3127
+  opacity: 1.0
+- id: icon_04
+  label: Chair
+  icon_file: chair.png
+  position:
+  - -1.5224
+  - 7.4862
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: -1.0517
+  opacity: 1.0
+- id: icon_06
+  label: Door Free
+  icon_file: door_free.png
+  position:
+  - -4.5969
+  - -0.921
+  width_m: 1.3
+  height_m: 1.3
+  yaw_rad: 0.0127
+  opacity: 1.0
+- id: icon_07
+  label: Table
+  icon_file: table.png
+  position:
+  - -2.4649
+  - 1.7301
+  width_m: 4.45
+  height_m: 3.95
+  yaw_rad: -1.5708
+  opacity: 1.0
+- id: icon_09
+  label: Elevator
+  icon_file: elevator.png
+  position:
+  - -19.2848
+  - -5.9343
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: 0.0
+  opacity: 1.0
+- id: icon_10
+  label: Door Restricted
+  icon_file: door_restricted.png
+  position:
+  - -19.3197
+  - -3.7218
+  width_m: 1.65
+  height_m: 1.65
+  yaw_rad: 0.0
+  opacity: 1.0
+- id: icon_12
+  label: Restroom
+  icon_file: restroom.png
+  position:
+  - 32.9128
+  - -4.7535
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: 0.0
+  opacity: 1.0
+- id: icon_13
+  label: Door Free
+  icon_file: door_free.png
+  position:
+  - 11.696
+  - -1.266
+  width_m: 0.9
+  height_m: 0.9
+  yaw_rad: 0.0
+  opacity: 1.0

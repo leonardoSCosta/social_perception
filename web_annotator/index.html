@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Social Perception — Editor de Mapa Semântico</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>Social Semantic Map Annotator</strong>
+    </div>
+    <div class="top-controls">
+      <label class="inline-label">Mapa:
+        <select id="mapSelect"></select>
+      </label>
+      <label class="inline-label">Base:
+        <select id="bgSelect" title="Alternar entre map.pgm (2D) e obstacles.pgm (obstáculos 3D)">
+          <option value="map">map.pgm</option>
+          <option value="obstacles">obstacles.pgm</option>
+        </select>
+      </label>
+      <button id="btnUndo" title="Desfazer (Ctrl+Z)">↶ Desfazer</button>
+      <button id="btnRedo" title="Refazer (Ctrl+Y)">↷ Refazer</button>
+      <label class="inline-check"><input type="checkbox" id="chkGrid" checked /> Grade 1m</label>
+      <button id="btnFit" title="Centralizar mapa">Ajustar Zoom</button>
+      <button id="btnExportSvg" title="Exportar mapa anotado em vetor SVG">Exportar SVG</button>
+      <button id="btnSave" class="primary" title="Salvar semantics.yaml">Salvar YAML</button>
+      <span id="saveBadge" class="badge">Carregando...</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Palette -->
+    <aside class="sidebar left">
+      <section>
+        <h3>Ferramentas</h3>
+        <div class="tool-grid" id="toolButtons">
+          <button data-tool="select" class="active">↖ Selecionar / Editar</button>
+          <button data-tool="zone"><span class="sw sw-zone"></span> Zona (Polígono)</button>
+          <button data-tool="zone_arrow"><span class="sw sw-arrow"></span> Seta da Zona</button>
+          <button data-tool="portal_free"><span class="sw sw-free"></span> Portal Livre (R/U)</button>
+          <button data-tool="portal_restricted"><span class="sw sw-rest"></span> Portal Restrito</button>
+          <button data-tool="blind_corner"><span class="sw sw-bc"></span> Blind Corner (L)</button>
+          <button data-tool="interactive"><span class="sw sw-int"></span> Elem. Interativo</button>
+          <button data-tool="affordance"><span class="sw sw-aff"></span> Área de Affordance</button>
+          <button data-tool="icon"><span class="sw sw-icon"></span> Ícone (.png)</button>
+        </div>
+
+        <div id="toolOptions" class="tool-options">
+          <!-- Dynamic tool options rendered by JS -->
+        </div>
+      </section>
+
+      <section>
+        <h3>Catálogo de Ícones (.png)</h3>
+        <div class="icon-upload-row">
+          <label class="btn-upload">
+            + Upload .png
+            <input type="file" id="iconUploadInput" accept="image/png" hidden />
+          </label>
+        </div>
+        <div id="iconGallery" class="icon-gallery"></div>
+      </section>
+
+      <section>
+        <h3>Camadas / Legenda</h3>
+        <div class="layer-toggles">
+          <label><input type="checkbox" data-layer="zones" checked /> <span class="sw sw-zone"></span> Zonas / Corredores</label>
+          <label><input type="checkbox" data-layer="portals" checked /> <span class="sw sw-free"></span> Portais (Livre / Restrito)</label>
+          <label><input type="checkbox" data-layer="blind_corners" checked /> <span class="sw sw-bc"></span> Blind Corners (L)</label>
+          <label><input type="checkbox" data-layer="interactive_elements" checked /> <span class="sw sw-int"></span> Elem. Interativos (R/U, U, *)</label>
+          <label><input type="checkbox" data-layer="affordances" checked /> <span class="sw sw-aff"></span> Áreas de Affordance</label>
+          <label><input type="checkbox" data-layer="icons" checked /> <span class="sw sw-icon"></span> Ícones (.png)</label>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Main Canvas -->
+    <section class="canvas-wrap" id="canvasWrap">
+      <canvas id="mapCanvas"></canvas>
+      <div class="canvas-overlay-hint" id="toolHint">
+        Clique para selecionar/editar. Scroll: Zoom. Botão do meio ou Espaço+arrastar: Pan.
+      </div>
+    </section>
+
+    <!-- Right Inspector -->
+    <aside class="sidebar right">
+      <section>
+        <h3>Propriedades</h3>
+        <div id="inspectorBody" class="inspector-body">
+          <p class="muted">Nenhum elemento selecionado.</p>
+        </div>
+      </section>
+
+      <section class="list-section">
+        <h3>Elementos Anotados <span id="entityCount" class="count-pill">0</span></h3>
+        <div id="entityList" class="entity-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="statusCoord">map: (0.00, 0.00) m | px: (0, 0)</span>
+    <span id="statusZoom">Zoom: 100%</span>
+    <span id="statusFile">semantics.yaml</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
+

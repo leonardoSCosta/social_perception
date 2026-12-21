@@ -16,6 +16,7 @@ def _launch_nodes(context, *args, **kwargs):
     enable_lidar = _parse_bool(LaunchConfiguration('enable_lidar_detector').perform(context))
     enable_body = _parse_bool(LaunchConfiguration('enable_body_detector').perform(context))
     enable_tracker = _parse_bool(LaunchConfiguration('enable_tracker').perform(context))
+    enable_semantic_map = _parse_bool(LaunchConfiguration('enable_semantic_map').perform(context))
     do_respawn = _parse_bool(LaunchConfiguration('respawn').perform(context))
 
     seg_method = LaunchConfiguration('segmentation_method').perform(context).strip()
@@ -23,6 +24,8 @@ def _launch_nodes(context, *args, **kwargs):
     assoc_method = LaunchConfiguration('association_method').perform(context).strip()
     pub_hri_str = LaunchConfiguration('publish_hri_persons').perform(context).strip()
     sim_cyl_str = LaunchConfiguration('allow_sim_cylinder_clusters').perform(context).strip()
+    map_name_str = LaunchConfiguration('map_name').perform(context).strip()
+    semantics_file_str = LaunchConfiguration('semantics_file').perform(context).strip()
 
     actions = []
 
@@ -81,6 +84,25 @@ def _launch_nodes(context, *args, **kwargs):
             )
         )
 
+    if enable_semantic_map:
+        semantic_overrides = {'use_sim_time': use_sim_time}
+        if map_name_str:
+            semantic_overrides['map_name'] = map_name_str
+        if semantics_file_str:
+            semantic_overrides['semantics_file'] = semantics_file_str
+
+        actions.append(
+            Node(
+                package='social_perception',
+                executable='semantic_map_node',
+                name='semantic_map_node',
+                output='screen',
+                respawn=do_respawn,
+                respawn_delay=1.0,
+                parameters=[params_file, semantic_overrides],
+            )
+        )
+
     return actions
 
 
@@ -107,6 +129,15 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'enable_tracker', default_value='true',
             description='Launch multi-modal SR-EKF + MHT pedestrian_tracker_node'),
+        DeclareLaunchArgument(
+            'enable_semantic_map', default_value='true',
+            description='Launch static semantic_map_node parser & social predicate publisher'),
+        DeclareLaunchArgument(
+            'map_name', default_value='',
+            description='Active map name used to resolve config/semantics/<map_name>/semantics.yaml'),
+        DeclareLaunchArgument(
+            'semantics_file', default_value='',
+            description='Optional explicit path to semantics.yaml'),
         DeclareLaunchArgument(
             'segmentation_method', default_value='',
             description='Optional override for LiDAR segmentation: jump_iepf | euclidean'),

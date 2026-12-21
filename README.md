@@ -530,7 +530,47 @@ colcon test-result --test-result-base build/social_perception --verbose
 
 ---
 
-## 7. Referências Bibliográficas
+## 7. Mapa Semântico Estático (Editor Web & Parser de Contexto Social)
+
+A extensão de **Mapa Semântico Estático** permite anotar semanticamente os mapas 2D do robô (`robot_data/maps/<map_name>/map.yaml` + `map.pgm`) sem exigir detecção visual de objetos em tempo de execução, alimentando diretamente a Behavior Tree social (`social_interfaces`) com contexto espacial e interacional.
+
+### 7.1 Módulo 1 — Editor Web (`make annotate_map`)
+
+- **Backend**: [`scripts/semantic_map_annotator.py`](scripts/semantic_map_annotator.py) (Flask + Pillow + PyYAML), servindo a interface HTML5 Canvas em [`web_annotator/`](web_annotator/) e o catálogo inicial de 11 ícones `.png` RGBA ($128 \times 128$) em `assets/icons/` (com upload de ícones customizados em `assets/icons/custom/`).
+- **Uso**:
+  ```bash
+  make annotate_map MAP_NAME=residentes_1_andar_completo_26_11_26
+  # Abra http://127.0.0.1:8765 no navegador
+  ```
+- **Persistência**: salva atomicamente em `src/phd/social_perception/config/semantics/<map_name>/semantics.yaml`, com todas as geometrias expressas no frame métrico `map` (metros/radianos) e referência explícita a `map.yaml` e `map.pgm`:
+  - `zones`: polígonos fechados (`corridor_wide`, `corridor_narrow`, `hall`, `elevator_hall`, `room`, `open`), largura nominal e seta de fluxo opcional.
+  - `portals`: segmentos `[p1, p2]` livres (`free`, `R/U`, verde) ou restritos (`restricted`, `U/R-permissão`, vermelho) + `trigger_radius_m`.
+  - `blind_corners`: vértice $\mathbf{v}$ e dois braços sobre as paredes (`arm1_end`, `arm2_end`) formando `"L"` tracejado laranja + `alert_radius_m`.
+  - `interactive_elements`: pontos `(x, y)` com modo `R/U` (verde) ou `U` (amarelo), flag booleana `critical` (`*`) e `interaction_radius_m`.
+  - `affordances`: polígonos de *activity space* (`chairs`, `tables`, `vending_machine`, `elevator`, `reception`, `coffee`, `custom`) com vínculo opcional `linked_element_id`.
+  - `icons`: arquivos `.png` posicionados com `(x, y, width_m, height_m, yaw_rad, opacity)`.
+
+### 7.2 Módulo 2 — Parser em Runtime (`semantic_map_node`)
+
+Implementado em [`semantic_map.hpp`](include/social_perception/semantic_map.hpp), [`semantic_map.cpp`](src/semantic_map.cpp) (C++17 puro + `yaml-cpp`, triangulação *ear-clipping* para polígonos côncavos) e [`semantic_map_node.cpp`](src/semantic_map_node.cpp), com *hot-reload* automático ao salvar o `semantics.yaml` pelo editor web:
+
+1. **Aproximação de *Blind Corner***: dadas as direções unitárias das paredes $\hat{\mathbf{w}}_1, \hat{\mathbf{w}}_2$, a bissetriz interna $\hat{\mathbf{b}} = (\hat{\mathbf{w}}_1 + \hat{\mathbf{w}}_2) / \|\hat{\mathbf{w}}_1 + \hat{\mathbf{w}}_2\|$ e as normais externas $\hat{\mathbf{n}}_i$ ($\hat{\mathbf{n}}_i \cdot \hat{\mathbf{b}} \le 0$), ativa `blind_corner_approaching = true` quando:
+   - $\|\mathbf{p}_r - \mathbf{v}\| \le r_{\text{alert}}$ (com histerese $1.15\,r_{\text{alert}}$),
+   - direção de movimento/heading $\hat{\mathbf{d}}_r$ aponta para $\mathbf{v}$ dentro do meio-ângulo `blind_corner_approach_half_angle_rad`, e
+   - ao menos um dos braços segue ocluído: $\min\!\big((\mathbf{p}_r - \mathbf{v})\cdot\hat{\mathbf{n}}_1,\; (\mathbf{p}_r - \mathbf{v})\cdot\hat{\mathbf{n}}_2\big) \le \epsilon_{\text{clear}}$.
+2. **Áreas de Affordance (*Activity Space*)**: controlável via `affordance_require_dwell_or_low_speed`:
+   - `true` (padrão): exige pedestre ativo (`detected != "false"`) no polígono com $\|\mathbf{v}_p\| \le v_{\max}$ (`0.35 m/s`), `is_stationary == 1` ou permanência `dwell_time >= 0.50 s`.
+   - `false`: ativação puramente espacial imediata ao entrar no polígono.
+3. **Mudança de Corredor / Zona**: dispara `pedestrian_changed_zone = true` (mantido por `zone_transition_hold_sec = 3.0 s`) em cruzamento direto entre zonas ou quando um pedestre entra em `[OCC]` / `detected="false"` próximo a fronteira, portal ou *blind corner* com velocidade prévia $\|\mathbf{v}_{\text{last}}\| \ge 0.15\text{ m/s}$ cuja extrapolação $\mathbf{p}_{\text{last}} + \mathbf{v}_{\text{last}}\tau$ atinge outra zona.
+4. **Saídas e Debug RViz**:
+   - `/social_interfaces/sim/predicates` (`social_signs_msgs/msg/SocialPredicateArray`)
+   - `/social_perception/semantic_context` (`social_signs_msgs/msg/SemanticContext`)
+   - `/social_perception/semantic_markers_static` (`transient_local`): quando `render_icons: false` (padrão, menor custo de CPU), exibe retângulos orientados + labels; quando `render_icons: true`, gera wrappers COLLADA `.dae` texturizados em cache (`~/.cache/social_perception/dae_icons/`) para exibir os próprios `.png` no chão do RViz.
+   - `/social_perception/semantic_markers`: destaques dinâmicos (anel laranja de *blind corner*, contorno ciano `[ACTIVE SPACE]` e setas magenta de mudança de corredor).
+
+---
+
+## 8. Referências Bibliográficas
 
 1. **Dietmayer, K., Sparbert, J., & Streller, D.** (2001). *Model based object classification and object tracking in traffic scenes from range images*. IEEE Intelligent Vehicles Symposium (IV).
 2. **Taubin, G.** (1991). *Estimation of planar curves, surfaces, and nonplanar space curves defined by implicit equations with applications to edge and range image segmentation*. IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI), 13(11), 1115–1138.
