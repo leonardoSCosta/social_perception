@@ -743,11 +743,11 @@ std::vector<LidarPersonDetection> LidarDetectionPipeline::processDeskewedPoints(
   return pairLegCandidates(leg_candidates, ego_motion);
 }
 
-std::vector<Eigen::Vector2d> LidarDetectionPipeline::extractForegroundPoints(
+std::vector<LaserPoint2D> LidarDetectionPipeline::extractForegroundLaserPoints(
   const std::vector<LaserPoint2D> & valid_pts,
   const std::vector<OccupancyMapView> & static_maps) const
 {
-  std::vector<Eigen::Vector2d> fg_pts;
+  std::vector<LaserPoint2D> fg_pts;
   if (valid_pts.empty()) {
     return fg_pts;
   }
@@ -802,11 +802,24 @@ std::vector<Eigen::Vector2d> LidarDetectionPipeline::extractForegroundPoints(
         }
       }
       if (!on_map) {
-        fg_pts.push_back(p2);
+        fg_pts.push_back(pt);
       }
     }
   }
 
+  return fg_pts;
+}
+
+std::vector<Eigen::Vector2d> LidarDetectionPipeline::extractForegroundPoints(
+  const std::vector<LaserPoint2D> & valid_pts,
+  const std::vector<OccupancyMapView> & static_maps) const
+{
+  const auto fg_laser = extractForegroundLaserPoints(valid_pts, static_maps);
+  std::vector<Eigen::Vector2d> fg_pts;
+  fg_pts.reserve(fg_laser.size());
+  for (const auto & pt : fg_laser) {
+    fg_pts.emplace_back(pt.x, pt.y);
+  }
   return fg_pts;
 }
 

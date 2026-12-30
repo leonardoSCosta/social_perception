@@ -339,6 +339,92 @@ TEST(PointClusterLockTest, BearingOnlyVisionDoesNotSpawnGhostTrackOrPullLidarRan
   EXPECT_NEAR(active[0].position.x(), lidar_x_before, 0.15);
 }
 
+TEST(PointClusterLockTest, MasksConfirmedPedestrianRaysWhilePreservingAdjacentWall)
+{
+  PointClusterLocker locker;
+  std::vector<LaserPoint2D> scan;
+
+  // Flat 1.2m wall at x = 3.25m, y in [-0.6, +0.6], indices 0..24
+  int idx = 0;
+  std::vector<int> wall_indices;
+  for (int i = 0; i < 25; ++i) {
+    const double y = -0.60 + 0.05 * static_cast<double>(i);
+    const double x = 3.25;
+    scan.push_back({x, y, std::hypot(x, y), std::atan2(y, x), idx});
+    wall_indices.push_back(idx++);
+  }
+
+  // Pedestrian legs at x = 3.00m (0.25m in front of wall), indices 30..39
+  std::vector<int> ped_indices;
+  for (int i = 0; i < 10; ++i) {
+    const double y = -0.10 + 0.02 * static_cast<double>(i);
+    const double x = 3.00;
+    scan.push_back({x, y, std::hypot(x, y), std::atan2(y, x), 30 + i});
+    ped_indices.push_back(30 + i);
+  }
+
+  LockTrackTarget target;
+  target.track_id = 1;
+  target.name = "p0001";
+  target.predicted_pos = Eigen::Vector2d(3.00, 0.0);
+  target.pos_std = 0.06;
+
+  const auto lock_results = locker.extractLockedClusters(scan, {target});
+  ASSERT_EQ(lock_results.size(), 1u);
+  ASSERT_EQ(lock_results[0].status, LockClusterStatus::kValid);
+  ASSERT_EQ(lock_results[0].cluster_scan_indices.size(), ped_indices.size());
+
+  const auto masked = locker.computePedestrianScanMaskIndices(
+    scan, lock_results, {target.predicted_pos}, 0.40);
+
+  for (int pidx : ped_indices) {
+    EXPECT_NE(std::find(masked.begin(), masked.end(), pidx), masked.end())
+      << "Expected pedestrian ray index " << pidx << " to be masked";
+  }
+  for (int widx : wall_indices) {
+    EXPECT_EQ(std::find(masked.begin(), masked.end(), widx), masked.end())
+      << "Wall ray index " << widx << " must NOT be masked";
+  }
+}
+
+TEST(PointClusterLockTest, FallbackCircularMaskCoversHardConfirmedTrackWithoutLockAndIgnoresWalls)
+{
+  PointClusterLocker locker;
+  std::vector<LaserPoint2D> scan;
+
+  // Flat 1.2m wall at x = 3.30m, y in [-0.6, +0.6], indices 0..24
+  std::vector<int> wall_indices;
+  for (int i = 0; i < 25; ++i) {
+    const double y = -0.60 + 0.05 * static_cast<double>(i);
+    const double x = 3.30;
+    scan.push_back({x, y, std::hypot(x, y), std::atan2(y, x), i});
+    wall_indices.push_back(i);
+  }
+
+  // Foreground pedestrian cluster at x = 3.00m, indices 40..44 (no lock result provided)
+  std::vector<int> ped_indices;
+  for (int i = 0; i < 5; ++i) {
+    const double y = -0.05 + 0.025 * static_cast<double>(i);
+    const double x = 3.00;
+    scan.push_back({x, y, std::hypot(x, y), std::atan2(y, x), 40 + i});
+    ped_indices.push_back(40 + i);
+  }
+
+  // Distant foreground point at x = 5.00m, index 60 (must remain unmasked)
+  scan.push_back({5.00, 0.0, 5.00, 0.0, 60});
+
+  const auto masked = locker.computePedestrianScanMaskIndices(
+    scan, {}, {Eigen::Vector2d(3.00, 0.0)}, 0.40);
+
+  for (int pidx : ped_indices) {
+    EXPECT_NE(std::find(masked.begin(), masked.end(), pidx), masked.end());
+  }
+  for (int widx : wall_indices) {
+    EXPECT_EQ(std::find(masked.begin(), masked.end(), widx), masked.end());
+  }
+  EXPECT_EQ(std::find(masked.begin(), masked.end(), 60), masked.end());
+}
+
 }  // namespace
 }  // namespace social_perception
 

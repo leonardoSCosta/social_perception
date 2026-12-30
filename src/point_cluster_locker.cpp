@@ -5,6 +5,7 @@
 #include <limits>
 #include <queue>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "social_perception/math_utils.hpp"
 
@@ -117,15 +118,16 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
     results[ti].effective_gate_radius_m = eff_radii[ti];
   }
 
-  const std::vector<Eigen::Vector2d> fg_pts =
-    wall_filter_pipeline_.extractForegroundPoints(valid_pts, static_maps);
+  const std::vector<LaserPoint2D> fg_pts =
+    wall_filter_pipeline_.extractForegroundLaserPoints(valid_pts, static_maps);
   if (fg_pts.empty()) {
     return results;
   }
 
   // Voronoi partition: assign each foreground point inside any gate to the nearest predicted track
-  std::vector<std::vector<Eigen::Vector2d>> gated_pts(targets.size());
-  for (const auto & pt : fg_pts) {
+  std::vector<std::vector<LaserPoint2D>> gated_pts(targets.size());
+  for (const auto & lp : fg_pts) {
+    const Eigen::Vector2d pt(lp.x, lp.y);
     if (!pt.allFinite()) {
       continue;
     }
@@ -143,7 +145,7 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
       }
     }
     if (best_ti >= 0) {
-      gated_pts[static_cast<size_t>(best_ti)].push_back(pt);
+      gated_pts[static_cast<size_t>(best_ti)].push_back(lp);
     }
   }
 
@@ -161,9 +163,11 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
 
     // Seed Euclidean connected-component from the point closest to the predicted track center
     size_t seed_idx = 0;
-    double seed_d2 = (pts[0] - targets[ti].predicted_pos).squaredNorm();
+    double seed_d2 =
+      (Eigen::Vector2d(pts[0].x, pts[0].y) - targets[ti].predicted_pos).squaredNorm();
     for (size_t i = 1; i < pts.size(); ++i) {
-      const double d2 = (pts[i] - targets[ti].predicted_pos).squaredNorm();
+      const double d2 =
+        (Eigen::Vector2d(pts[i].x, pts[i].y) - targets[ti].predicted_pos).squaredNorm();
       if (d2 < seed_d2) {
         seed_d2 = d2;
         seed_idx = i;
@@ -176,16 +180,25 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
     visited[seed_idx] = true;
 
     std::vector<Eigen::Vector2d> cluster;
+    std::vector<int> cluster_indices;
     cluster.reserve(pts.size());
+    cluster_indices.reserve(pts.size());
     while (!q.empty()) {
       const size_t u = q.front();
       q.pop();
-      cluster.push_back(pts[u]);
+      const Eigen::Vector2d pu(pts[u].x, pts[u].y);
+      cluster.push_back(pu);
+      if (pts[u].scan_index >= 0) {
+        cluster_indices.push_back(pts[u].scan_index);
+      }
 
       for (size_t v = 0; v < pts.size(); ++v) {
-        if (!visited[v] && (pts[u] - pts[v]).squaredNorm() <= euclid_d2) {
-          visited[v] = true;
-          q.push(v);
+        if (!visited[v]) {
+          const Eigen::Vector2d pv(pts[v].x, pts[v].y);
+          if ((pu - pv).squaredNorm() <= euclid_d2) {
+            visited[v] = true;
+            q.push(v);
+          }
         }
       }
     }
@@ -193,6 +206,7 @@ std::vector<LockClusterResult> PointClusterLocker::extractLockedClusters(
     res.raw_point_count = static_cast<int>(cluster.size());
     res.diameter_m = estimateDiameter(cluster);
     res.cluster_points = std::move(cluster);
+    res.cluster_scan_indices = std::move(cluster_indices);
 
     if (res.raw_point_count > config_.max_points ||
         res.diameter_m > config_.max_cluster_diameter_m)
@@ -352,6 +366,52 @@ std::vector<VisionGuidedCluster> PointClusterLocker::extractClustersInBearingCon
     }
   }
 
+  return out;
+}
+
+std::vector<int> PointClusterLocker::computePedestrianScanMaskIndices(
+  const std::vector<LaserPoint2D> & valid_pts,
+  const std::vector<LockClusterResult> & lock_results,
+  const std::vector<Eigen::Vector2d> & confirmed_hard_positions,
+  double fallback_mask_radius_m,
+  const std::vector<OccupancyMapView> & static_maps) const
+{
+  std::unordered_set<int> masked;
+
+  for (const auto & lr : lock_results) {
+    if (lr.status != LockClusterStatus::kValid) {
+      continue;
+    }
+    for (int idx : lr.cluster_scan_indices) {
+      if (idx >= 0) {
+        masked.insert(idx);
+      }
+    }
+  }
+
+  if (!confirmed_hard_positions.empty() && fallback_mask_radius_m > 0.0 && !valid_pts.empty()) {
+    const double r2 = fallback_mask_radius_m * fallback_mask_radius_m;
+    const std::vector<LaserPoint2D> fg_pts =
+      wall_filter_pipeline_.extractForegroundLaserPoints(valid_pts, static_maps);
+    for (const auto & lp : fg_pts) {
+      if (lp.scan_index < 0) {
+        continue;
+      }
+      const Eigen::Vector2d pt(lp.x, lp.y);
+      if (!pt.allFinite()) {
+        continue;
+      }
+      for (const auto & pos : confirmed_hard_positions) {
+        if (pos.allFinite() && (pt - pos).squaredNorm() <= r2) {
+          masked.insert(lp.scan_index);
+          break;
+        }
+      }
+    }
+  }
+
+  std::vector<int> out(masked.begin(), masked.end());
+  std::sort(out.begin(), out.end());
   return out;
 }
 

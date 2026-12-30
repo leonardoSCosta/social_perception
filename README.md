@@ -448,7 +448,7 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `lock_euclidean_cluster_dist` | `double` | `0.35` | `[0.10, 0.80]` m | Distância euclidiana máxima ponto-a-ponto para conectar as duas pernas/contorno em "U". |
 | `lock_min_points` | `int` | `3` | `[1, 50]` | Mínimo de pontos para manter o *lock* válido. |
 | `lock_max_points` | `int` | `500` | `[30, 2000]` | Máximo de pontos (acima disso descarta por provável objeto não-humano/parede). |
-| `lock_max_cluster_diameter` | `double` | `0.85` | `[0.30, 1.50]` m | Diâmetro máximo permitido para o cluster conectado na zona pessoal. |
+| `lock_max_cluster_diameter` | `double` | `0.85` | `[0.30, 3.50]` m | Diâmetro máximo permitido para o cluster conectado na zona pessoal. |
 | `lock_max_range` | `double` | `10.0` | `[2.0, 20.0]` m | Alcance máximo até o sensor para manter o *lock* e a busca em cones RGB. |
 | `lock_invalid_scans_to_discard` | `int` | `20` | `[1, 30]` | Scans consecutivos inválidos (em visada limpa) antes de encerrar a pista. |
 | `lock_pos_std` | `double` | `0.07` | `[0.01, 0.40]` m | Desvio-padrão posicional base do centroide voxelizado ($3\text{ cm}$). |
@@ -464,6 +464,9 @@ bem como os raios do *O-Space* (espaço íntimo da conversa que o robô não dev
 | `trajectory_sample_period_sec` | `double` | `0.20` | `[0.02, 5.0]` s | Intervalo mínimo entre amostras consecutivas salvas no histórico. |
 | `lost_grace_period_sec` | `double` | `3.0` | `[0.0, 30.0]` s | Tempo publicando `detected="false"` em `/people` (e mantendo a trajetória) após o descarte definitivo de um pedestre. |
 | `publish_trajectory_markers` | `bool` | `true` | — | Publica linhas de trajetória `LINE_STRIP` em `/social_perception/trajectory_markers` no RViz. |
+| `enable_people_scan_mask` | `bool` | `true` | — | Mascara com `NaN` os raios de pedestres `Confirmed` (*Hard*) em `no_people_scan_topic`, preservando paredes/mapa estático (quando `false`, republica o scan original intacto). |
+| `no_people_scan_topic` | `string` | `"/base_scan_front_no_people"` | *read-only* | Tópico `sensor_msgs/LaserScan` filtrado destinado à `obstacle_layer_front` do costmap (segurança P0, `collision_monitor` e AMCL permanecem em `/base_scan_front_filtered`). |
+| `people_mask_radius_m` | `double` | `0.40` | `[0.15, 1.0]` m | Raio circular de *fallback* sobre pontos de *foreground* ao redor de tracks `Confirmed` (*Hard*) sem *cluster lock* válido no ciclo. |
 
 ---
 

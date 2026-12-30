@@ -64,6 +64,7 @@ struct LockClusterResult
   double diameter_m = 0.0;
   int raw_point_count = 0;
   std::vector<Eigen::Vector2d> cluster_points;
+  std::vector<int> cluster_scan_indices;
 };
 
 struct VisionBearingCone
@@ -120,6 +121,20 @@ public:
     double angular_margin_rad = 0.08,
     const std::vector<OccupancyMapView> & static_maps = {},
     const EgoMotionState & ego_motion = EgoMotionState{}) const;
+
+  /**
+   * @brief Compute deduplicated sorted scan indices belonging to Confirmed (Hard) pedestrians.
+   *
+   * Combines exact scan_indices captured by valid PointClusterLock clusters with a circular
+   * foreground fallback around Confirmed (Hard) track positions. Flat walls (IEPF) and static
+   * map obstacles are always excluded so walls adjacent to pedestrians are never erased.
+   */
+  std::vector<int> computePedestrianScanMaskIndices(
+    const std::vector<LaserPoint2D> & valid_pts,
+    const std::vector<LockClusterResult> & lock_results,
+    const std::vector<Eigen::Vector2d> & confirmed_hard_positions,
+    double fallback_mask_radius_m,
+    const std::vector<OccupancyMapView> & static_maps = {}) const;
 
 private:
   static double estimateDiameter(const std::vector<Eigen::Vector2d> & pts) noexcept;

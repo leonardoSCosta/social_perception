@@ -1,0 +1,1044 @@
+schema_version: 1
+frame_id: map
+map_reference:
+  map_name: aws-robomaker-bookstore-world
+  map_yaml: map.yaml
+  image: map.pgm
+  resolution: 0.05
+  origin:
+  - -10.0
+  - -10.0
+  - 0.0
+  width: 384
+  height: 384
+zones:
+- id: zone_01
+  label: zone_01
+  zone_type: corridor_narrow
+  corridor_width_m: 1.4
+  polygon:
+  - - -4.3454
+    - 2.7294
+  - - -4.3524
+    - 1.4638
+  - - 2.389
+    - 1.3532
+  - - 2.3793
+    - 2.7168
+  has_flow_arrow: true
+  flow_start:
+  - -2.5384
+  - 2.0576
+  flow_end:
+  - -0.2098
+  - 2.0522
+- id: zone_03
+  label: zone_03
+  zone_type: open
+  corridor_width_m: 2.0
+  polygon:
+  - - 2.3304
+    - 6.6
+  - - 2.3197
+    - 7.2309
+  - - -4.3101
+    - 7.0919
+  - - -4.3101
+    - 3.7663
+  - - -0.1583
+    - 3.4351
+  - - -0.0649
+    - 6.6749
+  has_flow_arrow: false
+- id: zone_04
+  label: zone_04
+  zone_type: corridor_narrow
+  corridor_width_m: 1.0
+  polygon:
+  - - -0.5033
+    - 2.7077
+  - - -0.5247
+    - 3.4562
+  - - 2.3625
+    - 3.4134
+  - - 2.3839
+    - 2.7184
+  has_flow_arrow: true
+  flow_start:
+  - 1.4298
+  - 3.0553
+  flow_end:
+  - 0.1938
+  - 3.039
+- id: zone_05
+  label: zone_05
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -6.4655
+    - 5.5111
+  - - -7.6054
+    - 5.4895
+  - - -7.7345
+    - -0.1456
+  - - -6.444
+    - -0.1241
+  has_flow_arrow: true
+  flow_start:
+  - -7.2223
+  - 3.6245
+  flow_end:
+  - -7.1572
+  - 1.8356
+- id: zone_06
+  label: zone_06
+  zone_type: corridor_narrow
+  corridor_width_m: 1.0
+  polygon:
+  - - -6.0999
+    - -0.081
+  - - -5.0949
+    - -0.1244
+  - - -5.281
+    - -4.9211
+  - - -6.2007
+    - -4.889
+  has_flow_arrow: true
+  flow_start:
+  - -5.5309
+  - -2.0188
+  flow_end:
+  - -5.5309
+  - -3.1573
+- id: zone_07
+  label: zone_07
+  zone_type: corridor_narrow
+  corridor_width_m: 0.7
+  polygon:
+  - - 1.4023
+    - -5.0815
+  - - 1.4699
+    - -0.766
+  - - 2.2788
+    - -0.766
+  - - 2.1936
+    - -5.1028
+  has_flow_arrow: true
+  flow_start:
+  - 1.8851
+  - -2.3116
+  flow_end:
+  - 1.8851
+  - -3.5801
+- id: zone_08
+  label: zone_08
+  zone_type: corridor_narrow
+  corridor_width_m: 1.0
+  polygon:
+  - - -2.4076
+    - -0.6544
+  - - -2.6398
+    - -4.9852
+  - - -1.3887
+    - -5.028
+  - - -1.236
+    - -0.6823
+  has_flow_arrow: true
+  flow_start:
+  - -1.9204
+  - -2.2628
+  flow_end:
+  - -2.0343
+  - -4.0029
+- id: zone_09
+  label: zone_09
+  zone_type: open
+  corridor_width_m: 2.0
+  polygon:
+  - - -7.4979
+    - 7.4898
+  - - -7.5839
+    - 5.5756
+  - - -4.3147
+    - 5.5111
+  - - -4.2717
+    - 7.4253
+  has_flow_arrow: false
+- id: zone_10
+  label: zone_10
+  zone_type: corridor_narrow
+  corridor_width_m: 1.5
+  polygon:
+  - - -7.9971
+    - -4.8462
+  - - 7.1981
+    - -5.2419
+  - - 7.1697
+    - -7.1336
+  - - -7.9991
+    - -6.5918
+  has_flow_arrow: true
+  flow_start:
+  - 1.755
+  - -6.1497
+  flow_end:
+  - -2.4571
+  - -6.0846
+- id: zone_11
+  label: zone_11
+  zone_type: corridor_narrow
+  corridor_width_m: 1.0
+  polygon:
+  - - -6.9599
+    - -4.8462
+  - - -6.75
+    - -0.1337
+  - - -7.9926
+    - -0.1241
+  - - -8.0506
+    - -4.8462
+  has_flow_arrow: true
+  flow_start:
+  - -7.3361
+  - -1.905
+  flow_end:
+  - -7.3524
+  - -3.5638
+- id: zone_12
+  label: zone_12
+  zone_type: corridor_narrow
+  corridor_width_m: 1.2
+  polygon:
+  - - -4.4897
+    - -4.9104
+  - - -4.258
+    - -0.5987
+  - - -2.9655
+    - -0.6544
+  - - -3.2172
+    - -4.9745
+  has_flow_arrow: true
+  flow_start:
+  - -3.6769
+  - -2.0351
+  flow_end:
+  - -3.7419
+  - -3.6289
+- id: zone_13
+  label: zone_13
+  zone_type: corridor_narrow
+  corridor_width_m: 0.7
+  polygon:
+  - - 3.0491
+    - -5.1242
+  - - 3.0506
+    - -0.7846
+  - - 3.8689
+    - -0.8032
+  - - 3.8083
+    - -5.167
+  has_flow_arrow: true
+  flow_start:
+  - 3.5277
+  - -2.6043
+  flow_end:
+  - 3.4952
+  - -3.9541
+- id: zone_14
+  label: zone_14
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -4.3313
+    - 0.4865
+  - - -4.3665
+    - -0.6104
+  - - 3.8782
+    - -0.8125
+  - - 3.8799
+    - 0.4136
+  has_flow_arrow: true
+  flow_start:
+  - -1.6114
+  - -0.0998
+  flow_end:
+  - 0.9419
+  - -0.1811
+- id: zone_15
+  label: zone_15
+  zone_type: corridor_narrow
+  corridor_width_m: 1.5
+  polygon:
+  - - -0.52
+    - -0.7195
+  - - -0.6722
+    - -5.028
+  - - 0.8035
+    - -5.0708
+  - - 0.9677
+    - -0.7474
+  has_flow_arrow: true
+  flow_start:
+  - 0.0799
+  - -2.3278
+  flow_end:
+  - 0.0474
+  - -4.2469
+- id: zone_16
+  label: zone_16
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -6.8269
+    - -1.9345
+  - - -6.1198
+    - -1.9186
+  - - -6.0985
+    - -0.095
+  - - -6.7684
+    - -0.1057
+  has_flow_arrow: true
+  flow_start:
+  - -6.7344
+  - -1.1406
+  flow_end:
+  - -6.279
+  - -1.1731
+- id: zone_17
+  label: zone_17
+  zone_type: corridor_narrow
+  corridor_width_m: 2.5
+  polygon:
+  - - -5.1681
+    - -1.472
+  - - -5.2745
+    - -4.008
+  - - -4.4451
+    - -4.0399
+  - - -4.3122
+    - -1.4454
+  has_flow_arrow: true
+  flow_start:
+  - -5.1243
+  - -2.7344
+  flow_end:
+  - -4.5713
+  - -2.7995
+- id: zone_18
+  label: zone_18
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -3.0575
+    - -2.0143
+  - - -3.1691
+    - -3.8538
+  - - -2.5524
+    - -3.8644
+  - - -2.478
+    - -2.0143
+  has_flow_arrow: true
+  flow_start:
+  - -3.0101
+  - -2.9784
+  flow_end:
+  - -2.6686
+  - -3.0109
+- id: zone_19
+  label: zone_19
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -1.2446
+    - -0.6798
+  - - -1.2977
+    - -2.2163
+  - - -0.58
+    - -2.2535
+  - - -0.5056
+    - -0.6745
+  has_flow_arrow: true
+  flow_start:
+  - -0.7007
+  - -1.4171
+  flow_end:
+  - -1.1886
+  - -1.3846
+- id: zone_20
+  label: zone_20
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - 0.8927
+    - -2.1844
+  - - 0.8554
+    - -4.0611
+  - - 1.4349
+    - -4.0558
+  - - 1.4562
+    - -2.1791
+  has_flow_arrow: true
+  flow_start:
+  - 0.9419
+  - -3.141
+  flow_end:
+  - 1.381
+  - -3.1573
+- id: zone_21
+  label: zone_21
+  zone_type: corridor_narrow
+  corridor_width_m: 2.5
+  polygon:
+  - - 2.2537
+    - -1.7963
+  - - 2.1899
+    - -4.4226
+  - - 3.099
+    - -4.428
+  - - 3.083
+    - -1.7857
+  has_flow_arrow: true
+  flow_start:
+  - 2.2755
+  - -3.0759
+  flow_end:
+  - 2.8935
+  - -3.0922
+- id: zone_22
+  label: zone_22
+  zone_type: open
+  corridor_width_m: 2.0
+  polygon:
+  - - 2.4047
+    - 2.1938
+  - - 2.3801
+    - 1.333
+  - - 3.905
+    - 1.3084
+  - - 3.8558
+    - 0.0295
+  - - 7.0777
+    - -0.0074
+  - - 7.0654
+    - 1.6896
+  - - 7.5204
+    - 1.6651
+  - - 7.4835
+    - 2.2061
+  has_flow_arrow: false
+- id: zone_23
+  label: zone_23
+  zone_type: corridor_narrow
+  corridor_width_m: 2.0
+  polygon:
+  - - -0.529
+    - 1.4402
+  - - -0.5662
+    - 0.4081
+  - - 0.4195
+    - 0.4267
+  - - 0.4288
+    - 1.4309
+  has_flow_arrow: true
+  flow_start:
+  - -0.1199
+  - 1.2542
+  flow_end:
+  - -0.1013
+  - 0.6126
+portals: []
+blind_corners:
+- id: bc_01
+  label: Blind Corner
+  vertex:
+  - -0.6091
+  - 1.2345
+  arm1_end:
+  - -1.0047
+  - 1.2666
+  arm2_end:
+  - -0.6091
+  - 0.8816
+  alert_radius_m: 1.0
+- id: bc_02
+  label: Blind Corner
+  vertex:
+  - 0.5458
+  - 1.2452
+  arm1_end:
+  - 0.8345
+  - 1.2452
+  arm2_end:
+  - 0.5137
+  - 0.8603
+  alert_radius_m: 1.0
+- id: bc_03
+  label: Blind Corner
+  vertex:
+  - -4.3517
+  - 1.4805
+  arm1_end:
+  - -4.3197
+  - 0.9993
+  arm2_end:
+  - -3.8385
+  - 1.4591
+  alert_radius_m: 1.0
+- id: bc_04
+  label: Blind Corner
+  vertex:
+  - -4.309
+  - 2.7423
+  arm1_end:
+  - -4.341
+  - 3.17
+  arm2_end:
+  - -3.7743
+  - 2.753
+  alert_radius_m: 1.0
+- id: bc_05
+  label: Blind Corner
+  vertex:
+  - -0.5021
+  - 3.6084
+  arm1_end:
+  - -1.0796
+  - 3.6191
+  arm2_end:
+  - -0.5235
+  - 3.0524
+  alert_radius_m: 1.0
+- id: bc_06
+  label: Blind Corner
+  vertex:
+  - 3.8714
+  - 1.2238
+  arm1_end:
+  - 3.3154
+  - 1.2238
+  arm2_end:
+  - 3.85
+  - 0.6999
+  alert_radius_m: 1.0
+- id: bc_07
+  label: Blind Corner
+  vertex:
+  - -2.3767
+  - -2.0736
+  arm1_end:
+  - -2.8044
+  - -2.0736
+  arm2_end:
+  - -2.366
+  - -1.571
+  alert_radius_m: 1.0
+- id: bc_08
+  label: Blind Corner
+  vertex:
+  - -3.0718
+  - -1.9987
+  arm1_end:
+  - -2.6975
+  - -2.0308
+  arm2_end:
+  - -3.0611
+  - -1.4962
+  alert_radius_m: 1.0
+- id: bc_09
+  label: Blind Corner
+  vertex:
+  - 0.8634
+  - -2.1912
+  arm1_end:
+  - 0.9382
+  - -1.7528
+  arm2_end:
+  - 1.1949
+  - -2.2126
+  alert_radius_m: 1.0
+- id: bc_10
+  label: Blind Corner
+  vertex:
+  - 1.4729
+  - -2.2019
+  arm1_end:
+  - 1.2163
+  - -2.2019
+  arm2_end:
+  - 1.4729
+  - -1.7421
+  alert_radius_m: 1.0
+- id: bc_11
+  label: Blind Corner
+  vertex:
+  - -6.1563
+  - -5.424
+  arm1_end:
+  - -6.1842
+  - -5.0428
+  arm2_end:
+  - -6.4818
+  - -5.4147
+  alert_radius_m: 1.0
+- id: bc_12
+  label: Blind Corner
+  vertex:
+  - -4.4733
+  - -4.9312
+  arm1_end:
+  - -4.4733
+  - -4.4663
+  arm2_end:
+  - -5.0219
+  - -4.9033
+  alert_radius_m: 1.0
+- id: bc_13
+  label: Blind Corner
+  vertex:
+  - -3.2552
+  - -5.2288
+  arm1_end:
+  - -3.218
+  - -4.6801
+  arm2_end:
+  - -2.9669
+  - -5.2288
+  alert_radius_m: 1.0
+- id: bc_14
+  label: Blind Corner
+  vertex:
+  - -2.6043
+  - -5.2567
+  arm1_end:
+  - -2.595
+  - -4.6894
+  arm2_end:
+  - -2.9111
+  - -5.2381
+  alert_radius_m: 1.0
+- id: bc_15
+  label: Blind Corner
+  vertex:
+  - -1.4606
+  - -5.6844
+  arm1_end:
+  - -1.4513
+  - -5.2381
+  arm2_end:
+  - -1.1165
+  - -5.6844
+  alert_radius_m: 1.0
+- id: bc_16
+  label: Blind Corner
+  vertex:
+  - -0.6888
+  - -5.6844
+  arm1_end:
+  - -0.6888
+  - -5.2567
+  arm2_end:
+  - -1.0328
+  - -5.6844
+  alert_radius_m: 1.0
+- id: bc_17
+  label: Blind Corner
+  vertex:
+  - 0.7897
+  - -5.517
+  arm1_end:
+  - 0.799
+  - -4.9963
+  arm2_end:
+  - 1.0314
+  - -5.517
+  alert_radius_m: 1.0
+- id: bc_18
+  label: Blind Corner
+  vertex:
+  - 1.3848
+  - -5.517
+  arm1_end:
+  - 1.4127
+  - -5.0986
+  arm2_end:
+  - 1.0593
+  - -5.5356
+  alert_radius_m: 1.0
+- id: bc_19
+  label: Blind Corner
+  vertex:
+  - 2.2124
+  - -5.3032
+  arm1_end:
+  - 2.2031
+  - -4.8289
+  arm2_end:
+  - 2.5936
+  - -5.266
+  alert_radius_m: 1.0
+- id: bc_20
+  label: Blind Corner
+  vertex:
+  - 3.1422
+  - -5.266
+  arm1_end:
+  - 3.0957
+  - -4.9219
+  arm2_end:
+  - 2.7238
+  - -5.2939
+  alert_radius_m: 1.0
+- id: bc_21
+  label: Blind Corner
+  vertex:
+  - -7.0025
+  - -5.3961
+  arm1_end:
+  - -6.9467
+  - -4.9126
+  arm2_end:
+  - -6.6213
+  - -5.4147
+  alert_radius_m: 1.0
+- id: bc_22
+  label: Blind Corner
+  vertex:
+  - -6.8537
+  - -1.8906
+  arm1_end:
+  - -6.863
+  - -2.4392
+  arm2_end:
+  - -6.4539
+  - -1.9185
+  alert_radius_m: 1.0
+- id: bc_23
+  label: Blind Corner
+  vertex:
+  - -6.054
+  - -1.8906
+  arm1_end:
+  - -6.0726
+  - -2.4392
+  arm2_end:
+  - -6.4911
+  - -1.9185
+  alert_radius_m: 1.0
+- id: bc_24
+  label: Blind Corner
+  vertex:
+  - -5.3195
+  - -4.0014
+  arm1_end:
+  - -5.3288
+  - -4.3826
+  arm2_end:
+  - -5.0033
+  - -4.0107
+  alert_radius_m: 1.0
+- id: bc_25
+  label: Blind Corner
+  vertex:
+  - -5.1614
+  - -1.4443
+  arm1_end:
+  - -5.1614
+  - -1.0165
+  arm2_end:
+  - -4.7337
+  - -1.4629
+  alert_radius_m: 1.0
+- id: bc_26
+  label: Blind Corner
+  vertex:
+  - -4.2501
+  - -1.4722
+  arm1_end:
+  - -4.6035
+  - -1.435
+  arm2_end:
+  - -4.278
+  - -1.063
+  alert_radius_m: 1.0
+- id: bc_27
+  label: Blind Corner
+  vertex:
+  - -5.1335
+  - -0.6074
+  arm1_end:
+  - -5.087
+  - -0.97
+  arm2_end:
+  - -4.7522
+  - -0.6074
+  alert_radius_m: 1.0
+- id: bc_28
+  label: Blind Corner
+  vertex:
+  - -4.2627
+  - -0.623
+  arm1_end:
+  - -4.5825
+  - -0.623
+  arm2_end:
+  - -4.2873
+  - -0.8935
+  alert_radius_m: 1.0
+interactive_elements:
+- id: elem_01
+  label: Elem U
+  position:
+  - -4.8052
+  - 1.9643
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_02
+  label: Elem U
+  position:
+  - -4.8052
+  - 0.4494
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_03
+  label: Elem U
+  position:
+  - -6.1331
+  - 0.4494
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_04
+  label: Elem U
+  position:
+  - -6.264
+  - 2.0391
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_05
+  label: Elem U
+  position:
+  - -6.1705
+  - 3.4792
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_06
+  label: Elem U
+  position:
+  - -6.1518
+  - 5.2186
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_07
+  label: Elem U
+  position:
+  - -4.5807
+  - 5.0689
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_08
+  label: Elem U
+  position:
+  - -4.693
+  - 3.3109
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_09
+  label: Elem U
+  position:
+  - 4.3569
+  - -4.8206
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_10
+  label: Elem U
+  position:
+  - 4.3145
+  - -3.364
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_11
+  label: Elem U
+  position:
+  - 4.3428
+  - -1.7659
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_12
+  label: Elem U
+  position:
+  - 4.3145
+  - -0.38
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_13
+  label: Elem U
+  position:
+  - 6.3509
+  - -0.3093
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_14
+  label: Elem U
+  position:
+  - 6.3509
+  - -1.667
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_15
+  label: Elem U
+  position:
+  - 6.3509
+  - -3.2508
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_16
+  label: Elem U
+  position:
+  - 6.3651
+  - -4.764
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+- id: elem_17
+  label: Elem R/U
+  position:
+  - 0.3012
+  - 5.0767
+  interaction_mode: R/U
+  critical: false
+  interaction_radius_m: 0.9
+- id: elem_18
+  label: Planta
+  position:
+  - -4.5058
+  - -6.6331
+  interaction_mode: U
+  critical: false
+  interaction_radius_m: 0.5
+affordances:
+- id: aff_01
+  label: Mesa_recep
+  category: tables
+  linked_element_id: elem_17
+  polygon:
+  - - 2.1992
+    - 3.3723
+  - - 2.2846
+    - 6.5866
+  - - -0.0671
+    - 6.649
+  - - -0.1525
+    - 3.4348
+- id: aff_02
+  label: Mesa_1
+  category: tables
+  linked_element_id: ''
+  polygon:
+  - - -4.2861
+    - 3.7421
+  - - -0.503
+    - 3.7137
+  - - -0.5107
+    - 2.6902
+  - - -4.2938
+    - 2.7186
+- id: aff_03
+  label: Mesa_2
+  category: tables
+  linked_element_id: ''
+  polygon:
+  - - -4.3999
+    - 1.4666
+  - - -0.5314
+    - 1.3528
+  - - -0.56
+    - 0.3832
+  - - -4.4284
+    - 0.4969
+- id: aff_04
+  label: Mesa_3
+  category: tables
+  linked_element_id: ''
+  polygon:
+  - - 0.4357
+    - 1.4097
+  - - 3.8774
+    - 1.3243
+  - - 3.8515
+    - 0.2761
+  - - 0.4097
+    - 0.3614
+- id: aff_05
+  label: Cadeiras
+  category: chairs
+  linked_element_id: elem_01
+  polygon:
+  - - -6.4655
+    - 5.468
+  - - -4.3362
+    - 5.468
+  - - -4.3362
+    - -0.1241
+  - - -6.4655
+    - -0.1241
+- id: aff_06
+  label: Cadeiras
+  category: chairs
+  linked_element_id: elem_09
+  polygon:
+  - - 3.8799
+    - 0.048
+  - - 7.0416
+    - 0.005
+  - - 6.9696
+    - -5.285
+  - - 3.8079
+    - -5.242
+- id: aff_07
+  label: Area_planta
+  category: custom
+  linked_element_id: elem_18
+  polygon:
+  - - -5.0255
+    - -5.9808
+  - - -3.9484
+    - -5.9901
+  - - -3.9584
+    - -7.1599
+  - - -5.0356
+    - -7.1506
+icons:
+- id: icon_01
+  label: Reception Desk
+  icon_file: reception_desk.png
+  position:
+  - 1.1356
+  - 4.9918
+  width_m: 3.45
+  height_m: 3.38
+  yaw_rad: 1.5273
+  opacity: 1.0
+- id: icon_02
+  label: Plant
+  icon_file: plant.png
+  position:
+  - -4.5078
+  - -6.6512
+  width_m: 1.03
+  height_m: 1.03
+  yaw_rad: 0.0
+  opacity: 1.0

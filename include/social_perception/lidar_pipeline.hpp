@@ -191,6 +191,14 @@ public:
 
   /**
    * @brief Filter out long flat walls (IEPF), L-corner stubs, and static map / keepout points,
+   * returning surviving foreground 2D points with original scan_index preserved.
+   */
+  std::vector<LaserPoint2D> extractForegroundLaserPoints(
+    const std::vector<LaserPoint2D> & valid_pts,
+    const std::vector<OccupancyMapView> & static_maps = {}) const;
+
+  /**
+   * @brief Filter out long flat walls (IEPF), L-corner stubs, and static map / keepout points,
    * returning surviving foreground 2D points (reused by PointClusterLocker).
    */
   std::vector<Eigen::Vector2d> extractForegroundPoints(

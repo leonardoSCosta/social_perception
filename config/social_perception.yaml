@@ -86,7 +86,7 @@ pedestrian_tracker_node:
     map_topic: "/map"
     keepout_topic: "/keepout_filter_mask"
     people_topic: "/people"
-    publish_rate_hz: 15.0
+    publish_rate_hz: 10.0
 
     # ROS4HRI integration (set publish_hri_persons: false when external hri_person_manager is active)
     enable_libhri: true
@@ -147,7 +147,7 @@ pedestrian_tracker_node:
     lock_euclidean_cluster_dist: 0.35
     lock_min_points: 3
     lock_max_points: 500
-    lock_max_cluster_diameter: 0.85
+    lock_max_cluster_diameter: 1.5
     lock_max_range: 10.0
     lock_invalid_scans_to_discard: 20
     lock_pos_std: 0.07
@@ -159,6 +159,11 @@ pedestrian_tracker_node:
     trajectory_sample_period_sec: 0.20
     lost_grace_period_sec: 3.0
     publish_trajectory_markers: true
+
+    # Pedestrian Scan Masking for Nav2 ObstacleLayer (Confirmed Hard rays -> NaN, preserving walls)
+    enable_people_scan_mask: true
+    no_people_scan_topic: "/base_scan_front_no_people"
+    people_mask_radius_m: 0.40
 
 semantic_map_node:
   ros__parameters:

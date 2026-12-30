@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -286,7 +287,7 @@ public:
     lcfg.max_cluster_diameter_m = declareDoubleParam(
       this, "lock_max_cluster_diameter", 0.85,
       "Diametro fisico maximo (m) aceito para o cluster euclidiano de uma pessoa locked.",
-      0.30, 1.50);
+      0.30, 3.50);
     lcfg.max_lock_range_m = declareDoubleParam(
       this, "lock_max_range", 8.50,
       "Alcance maximo (m) do sensor para manter o modo Point-Cluster Lock ativo.",
@@ -322,6 +323,19 @@ public:
       "Publica marcadores LINE_STRIP com o historico de trajetorias em /social_perception/trajectory_markers.");
     trajectory_mgr_.setConfig(traj_cfg);
 
+    enable_people_scan_mask_ = declareBoolParam(
+      this, "enable_people_scan_mask", true,
+      "Mascara com NaN os raios de pedestres Confirmed (Hard) no topico no_people_scan_topic "
+      "(preservando paredes/mapa estatico). Quando false, republica o scan original intacto.");
+    no_people_scan_topic_ = declareStringParam(
+      this, "no_people_scan_topic", "/base_scan_front_no_people",
+      "Topico LaserScan sem pedestres Confirmed (Hard) destinado a obstacle_layer do costmap.",
+      "", true);
+    people_mask_radius_m_ = declareDoubleParam(
+      this, "people_mask_radius_m", 0.40,
+      "Raio circular de fallback (m) sobre pontos de foreground ao redor de tracks Confirmed (Hard) "
+      "para mascarar raios em no_people_scan_topic.", 0.15, 1.0);
+
     param_cb_handle_ = this->add_on_set_parameters_callback(
       std::bind(&PedestrianTrackerNode::onParametersChanged, this, std::placeholders::_1));
 
@@ -345,6 +359,8 @@ public:
       "/social_perception/lock_markers", 10);
     trajectory_marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(
       "/social_perception/trajectory_markers", 5);
+    no_people_scan_pub_ = this->create_publisher<sensor_msgs::msg::LaserScan>(
+      no_people_scan_topic_, rclcpp::SensorDataQoS());
     diag_pub_ = this->create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 5);
 
     odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
@@ -547,6 +563,10 @@ private:
         traj_cfg.lost_grace_period_sec = p.as_double();
       } else if (name == "publish_trajectory_markers") {
         publish_trajectory_markers_ = p.as_bool();
+      } else if (name == "enable_people_scan_mask") {
+        enable_people_scan_mask_ = p.as_bool();
+      } else if (name == "people_mask_radius_m") {
+        people_mask_radius_m_ = std::clamp(p.as_double(), 0.15, 1.0);
       }
     }
 
@@ -643,6 +663,9 @@ private:
         const Eigen::Isometry2d sensor_to_target = target_to_sensor.inverse();
         sensor_origin_target = sensor_to_target.translation();
       } catch (const tf2::TransformException &) {
+        if (no_people_scan_pub_) {
+          no_people_scan_pub_->publish(*scan);
+        }
         return;
       }
     }
@@ -698,11 +721,20 @@ private:
     nav_msgs::msg::OccupancyGrid::SharedPtr map_hold, keepout_hold;
     std::vector<OccupancyMapView> static_views;
     const PointClusterLockConfig lcfg_snap = point_locker_.getConfig();
-    if (lcfg_snap.enabled) {
+    bool enable_mask = false;
+    double mask_radius = 0.40;
+    {
+      std::lock_guard<std::mutex> lock(tracker_mutex_);
+      enable_mask = enable_people_scan_mask_;
+      mask_radius = people_mask_radius_m_;
+    }
+    if (lcfg_snap.enabled || enable_mask) {
       buildStaticMapViews(scan_stamp, map_hold, keepout_hold, static_views);
     }
 
     std::vector<LockClusterResult> lock_results_to_pub;
+    std::vector<Eigen::Vector2d> confirmed_hard_positions;
+    std::vector<LaserPoint2D> scan_pts_for_mask;
     bool should_pub_lock_markers = false;
     {
       std::lock_guard<std::mutex> lock(tracker_mutex_);
@@ -743,6 +775,32 @@ private:
           should_pub_lock_markers = publish_lock_debug_markers_;
         }
       }
+
+      if (enable_mask && !latest_scan_pts_.empty()) {
+        for (const auto & trk : tracker_.getActiveTracks()) {
+          if (trk.status == TrackStatus::kConfirmed && trk.is_hard_confirmed) {
+            confirmed_hard_positions.push_back(trk.position);
+          }
+        }
+        if (!lock_results_to_pub.empty() || !confirmed_hard_positions.empty()) {
+          scan_pts_for_mask = latest_scan_pts_;
+        }
+      }
+    }
+
+    if (no_people_scan_pub_) {
+      sensor_msgs::msg::LaserScan out_scan = *scan;
+      if (enable_mask && !scan_pts_for_mask.empty()) {
+        const auto mask_indices = point_locker_.computePedestrianScanMaskIndices(
+          scan_pts_for_mask, lock_results_to_pub, confirmed_hard_positions,
+          mask_radius, static_views);
+        for (int idx : mask_indices) {
+          if (idx >= 0 && static_cast<size_t>(idx) < out_scan.ranges.size()) {
+            out_scan.ranges[static_cast<size_t>(idx)] = std::numeric_limits<float>::quiet_NaN();
+          }
+        }
+      }
+      no_people_scan_pub_->publish(out_scan);
     }
 
     if (should_pub_lock_markers) {
@@ -1756,6 +1814,9 @@ private:
   laser_geometry::LaserProjection projector_;
   bool publish_lock_debug_markers_ = true;
   bool publish_trajectory_markers_ = true;
+  bool enable_people_scan_mask_ = true;
+  std::string no_people_scan_topic_ = "/base_scan_front_no_people";
+  double people_mask_radius_m_ = 0.40;
   double robot_linear_speed_ = 0.0;
   double robot_angular_speed_ = 0.0;
   std::vector<LaserPoint2D> latest_scan_pts_;
@@ -1797,6 +1858,7 @@ private:
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr lock_marker_pub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr trajectory_marker_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr no_people_scan_pub_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::TimerBase::SharedPtr cycle_timer_;
 
